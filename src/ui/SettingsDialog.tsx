@@ -1,0 +1,111 @@
+/**
+ * Réglages de la machine simulée. Tout ce qui est encore inconnu sur le vrai tour
+ * se règle ici et reste enregistré dans le navigateur (localStorage).
+ */
+import { useState } from 'react';
+import { DEFAULT_SETTINGS, Range, Settings } from '../machine/settings';
+
+interface Props {
+  value: Settings;
+  onSave: (s: Settings) => void;
+  onClose: () => void;
+}
+
+export function SettingsDialog({ value, onSave, onClose }: Props) {
+  const [s, setS] = useState<Settings>(structuredClone(value));
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+  const num = (k: keyof Settings) => (
+    <input
+      type="number"
+      inputMode="decimal"
+      value={s[k] as number}
+      onChange={(e) => set(k, Number(e.target.value) as never)}
+    />
+  );
+  const setRange = (r: Range, field: 'min' | 'max', v: number) =>
+    setS({ ...s, spindleRanges: { ...s.spindleRanges, [r]: { ...s.spindleRanges[r], [field]: v } } });
+
+  return (
+    <div className="dialog-backdrop" onClick={onClose}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Réglages">
+        <h2>Réglages de la machine simulée</h2>
+        <p className="dim">
+          Valeurs de départ = hypothèses du plan, à corriger quand on connaîtra la vraie machine.
+        </p>
+        <div className="form">
+          <label>Unités
+            <select value={s.units} onChange={(e) => set('units', e.target.value as Settings['units'])}>
+              <option value="mm">Millimètres (G21)</option>
+              <option value="in">Pouces (G20)</option>
+            </select>
+          </label>
+          <label>Tourelle
+            <select
+              value={s.turret}
+              onChange={(e) => {
+                const turret = e.target.value as Settings['turret'];
+                // Tourelle devant = X+ vers l'opérateur (bas de la vue), manuel p. 1-3.
+                setS({ ...s, turret, xPlusDown: turret === 'front' });
+              }}
+            >
+              <option value="front">Devant (entre broche et opérateur)</option>
+              <option value="rear">Derrière</option>
+            </select>
+          </label>
+          <label>Sens de X+ dans la vue
+            <select value={s.xPlusDown ? 'down' : 'up'} onChange={(e) => set('xPlusDown', e.target.value === 'down')}>
+              <option value="down">Vers le bas (vers l'opérateur)</option>
+              <option value="up">Vers le haut</option>
+            </select>
+          </label>
+          <label>Postes de tourelle {num('toolStations')}</label>
+          <label>Version du logiciel
+            <input value={s.softwareVersion} onChange={(e) => set('softwareVersion', e.target.value)} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={s.doorInterlock} onChange={(e) => set('doorInterlock', e.target.checked)} />
+            Porte ouverte = broche et cycle bloqués
+          </label>
+          <fieldset>
+            <legend>Gammes de broche (tr/min)</legend>
+            {(['L', 'M', 'H'] as Range[]).map((r) => (
+              <div key={r} className="row">
+                <b>{r}</b>
+                <input type="number" value={s.spindleRanges[r].min} onChange={(e) => setRange(r, 'min', Number(e.target.value))} />
+                <span>à</span>
+                <input type="number" value={s.spindleRanges[r].max} onChange={(e) => setRange(r, 'max', Number(e.target.value))} />
+              </div>
+            ))}
+          </fieldset>
+          <fieldset>
+            <legend>Vitesses (mm/min)</legend>
+            <label>Jog lent {num('jogSlow')}</label>
+            <label>Jog rapide {num('jogFast')}</label>
+            <label>Prise d'origine {num('homingRate')}</label>
+            <label>Rapide (G0, TOOL CHECK) {num('rapidRate')}</label>
+          </fieldset>
+          <fieldset>
+            <legend>Courses (pointe d'outil, mm)</legend>
+            <label>X maxi (diamètre, origine machine) {num('xMaxDia')}</label>
+            <label>X mini (diamètre) {num('xMinDia')}</label>
+            <label>Z maxi (depuis le mandrin, origine machine) {num('zMax')}</label>
+            <label>Z mini {num('zMin')}</label>
+          </fieldset>
+          <fieldset>
+            <legend>Mandrin et brut (mm)</legend>
+            <label>Diamètre du mandrin {num('chuckDia')}</label>
+            <label>Épaisseur du mandrin {num('chuckLength')}</label>
+            <label>Diamètre du brut {num('stockDia')}</label>
+            <label>Longueur sortie du brut {num('stockStickout')}</label>
+          </fieldset>
+        </div>
+        <div className="dialog-actions">
+          <button type="button" onClick={() => setS(structuredClone(DEFAULT_SETTINGS))}>Valeurs par défaut</button>
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>Annuler</button>
+          <button type="button" className="primary" onClick={() => onSave(s)}>Enregistrer</button>
+        </div>
+      </div>
+    </div>
+  );
+}
