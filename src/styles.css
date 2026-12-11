@@ -49,7 +49,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* ---------- Écran de la commande ---------- */
 .screen {
   height: 100%; background: #000; color: #e6e6e6; border: 3px solid #2a2a2a; border-radius: 4px;
-  display: grid; grid-template-rows: auto 1fr auto auto; font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
+  display: grid; grid-template-rows: auto auto 1fr auto; font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
   font-size: clamp(11px, 1.35vw, 15px); overflow: hidden;
 }
 .screen.off { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #777; }
@@ -68,7 +68,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .blink { animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0.2; } }
 .messages {
-  border-bottom: 1px solid #333; padding: 4px 10px; min-height: 5.6em; overflow: hidden;
+  border-bottom: 1px solid #333; padding: 4px 10px; height: 5.6em; overflow: hidden;
   display: flex; flex-direction: column; justify-content: flex-end;
 }
 .msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -84,6 +84,28 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .user-window > div { margin: 6px 0; }
 .home-box, .kb-panel, .menu-title { border: 1px solid #555; padding: 8px 10px; max-width: 46em; }
 .hb-title, .menu-title { color: #5fd3ff; font-weight: 700; }
+/* Fenêtres de réglage (table d'outils, origine pièce, MDI) */
+.setup-win { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.setup-win .small, .entry .small { font-size: 0.85em; }
+.tbl-wrap { overflow: auto; max-height: 100%; }
+.tool-table { border-collapse: collapse; font-size: 0.92em; }
+.tool-table th, .tool-table td { border: 1px solid #333; padding: 2px 6px; text-align: right; white-space: nowrap; }
+.tool-table th { color: #5fd3ff; font-weight: normal; }
+.tool-table td { cursor: pointer; min-width: 3.5em; }
+.tool-table tr.inplace th { color: #6fe06f; }
+.tool-table tr.cur td { background: #0d2633; }
+.tool-table td.sel { background: #5fd3ff; color: #000; }
+.entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.entry input, .pz-grid input {
+  font: inherit; background: #111; color: #fff; border: 1px solid #5fd3ff; padding: 4px 6px; min-width: 9em;
+  user-select: text; -webkit-user-select: text;
+}
+.mdi .entry input { min-width: 20em; flex: 1; }
+.enter-btn, .toggle { background: #2c343c; border: 1px solid #5fd3ff; border-radius: 3px; padding: 4px 10px; min-height: 32px; }
+.pz-grid { display: grid; grid-template-columns: max-content max-content; gap: 6px 12px; align-items: center; }
+.mdi-hist { color: #cfcfcf; }
+.mdi-hist .err { color: #ff5b5b; }
+code { color: #ffd84a; }
 .popup { border: 2px solid #5fd3ff; padding: 10px; white-space: pre-line; background: #0b1a22; }
 .fbar { display: grid; grid-template-columns: repeat(11, 1fr); gap: 3px; padding: 4px; background: #111; }
 .fkey {
@@ -100,6 +122,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .view2d { flex: 1; position: relative; border-radius: 8px; overflow: hidden; min-width: 0; background: #20262d; }
 .view2d canvas { width: 100%; height: 100%; display: block; }
 .view-legend { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #b5c0c9; pointer-events: none; }
+.view-legend .caliper { color: #fff; font-weight: 700; }
+.view-tools { position: absolute; right: 6px; top: 6px; display: flex; gap: 6px; }
+.view-tools button {
+  background: #2c343cdd; border: 1px solid #3d4752; border-radius: 6px; padding: 4px 10px; min-height: 34px; font-size: 12px;
+}
 
 /* ---------- MPG ---------- */
 .mpg {

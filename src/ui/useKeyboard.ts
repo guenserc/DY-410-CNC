@@ -4,6 +4,7 @@
  */
 import { useEffect } from 'react';
 import type { Axis, Dir, Machine } from '../machine/machine';
+import { openMdi } from '../machine/screens';
 
 const ARROWS: Record<string, [Axis, Dir]> = {
   ArrowUp: ['X', 1],
@@ -19,6 +20,10 @@ export function useKeyboard(m: Machine, enabled: boolean, onFunctionKey: (n: num
       const k = e.key;
       const fn = /^F(\d{1,2})$/.exec(k);
       let handled = true;
+      // Dans un champ de saisie (MDI, table d'outils…), les touches simples servent à taper :
+      // seuls F1-F10, Échap et les raccourcis Alt/Ctrl restent actifs (sauf flèches en jog clavier, p. 2-7).
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (typing && !fn && k !== 'Escape' && !e.altKey && !e.ctrlKey && !(m.state.jog.keyboardPanel && ARROWS[k])) return;
 
       if (fn && e.ctrlKey) m.aux(Number(fn[1]));
       else if (fn && Number(fn[1]) <= 10) onFunctionKey(Number(fn[1]));
@@ -30,6 +35,10 @@ export function useKeyboard(m: Machine, enabled: boolean, onFunctionKey: (n: num
           case 'j': m.toggleKeyboardPanel(); break;
           case 'd': m.toggleDroMachine(); break;
           case 'w': m.toggleMpg(); break;
+          case 'm': if (!m.busy) openMdi(m); break;
+          case '+': case '=': if (!m.busy) m.selectWcs(m.state.activeWcs + 1); break;
+          case '-': if (!m.busy) m.selectWcs(m.state.activeWcs - 1); break;
+          case '1': case '2': case '3': case '4': case '5': case '6': if (!m.busy) m.selectWcs(Number(k) - 1); break;
           case 'v': m.showPopup(`Software version : ${m.settings.softwareVersion}\n(réglage du simulateur ; manuel p. 2-8)`); break;
           default: handled = false;
         }
