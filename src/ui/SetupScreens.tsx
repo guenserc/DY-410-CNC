@@ -44,7 +44,12 @@ export function ToolLibraryView({ m }: { m: Machine }) {
   const s = useMachine(m);
   const lib = s.lib;
   const input = useRef<HTMLInputElement>(null);
+  const table = useRef<HTMLDivElement>(null);
   useAutoFocus(input, [lib?.row, lib?.col, lib?.sub]);
+  // La ligne du curseur reste visible quand la table défile.
+  useEffect(() => {
+    table.current?.querySelector('tr.cur')?.scrollIntoView({ block: 'nearest' });
+  }, [lib?.row]);
   if (!lib) return null;
   const wear = lib.mode === 'wear';
   const cols = wear ? S.WEAR_COLS : S.GEOMETRY_COLS;
@@ -99,7 +104,7 @@ export function ToolLibraryView({ m }: { m: Machine }) {
         )}
         {lib.dirty && <span className="alert"> · non enregistré</span>}
       </div>
-      <div className="tbl-wrap">
+      <div className="tbl-wrap" ref={table}>
         <table className="tool-table">
           <thead>
             <tr>
@@ -246,7 +251,7 @@ export function MdiView({ m }: { m: Machine }) {
     <div className="setup-win mdi">
       <div className="hb-title">MDI</div>
       <div className="mdi-hist">
-        {s.mdi.history.map((h, i) => (
+        {s.mdi.history.slice(-4).map((h, i) => (
           <div key={i} className={h.ok ? '' : 'err'}>
             Block? {h.text} {h.ok ? '' : ' ✗'}
           </div>

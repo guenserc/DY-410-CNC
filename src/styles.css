@@ -71,7 +71,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border-bottom: 1px solid #333; padding: 4px 10px; height: 5.6em; overflow: hidden;
   display: flex; flex-direction: column; justify-content: flex-end;
 }
-.msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg { flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg.warn { color: #ffd24a; }
 .msg.error { color: #ff5b5b; }
 .msg.help { color: #8fd18f; white-space: normal; font-family: system-ui, sans-serif; font-size: 0.9em; }
@@ -84,17 +84,27 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .user-window > div { margin: 6px 0; }
 .home-box, .kb-panel, .menu-title { border: 1px solid #555; padding: 8px 10px; max-width: 46em; }
 .hb-title, .menu-title { color: #5fd3ff; font-weight: 700; }
-/* Fenêtres de réglage (table d'outils, origine pièce, MDI) */
+/* Fenêtres de réglage (table d'outils, origine pièce, MDI) : DRO et messages plus compacts
+   pour laisser la place à la fenêtre de saisie. */
+.screen.compact .dro-axis { font-size: 1.4em; }
+.screen.compact .dro-val { font-size: 1.6em; }
+.screen.compact .status { line-height: 1.25; font-size: 0.9em; }
+.screen.compact .messages { height: 4.2em; }
+/* L'écran prend plus de hauteur pendant les réglages (la vue du tour garde au moins 170 px). */
+.left:has(.screen.compact) .monitor { flex: 2.4; }
+.user-window:has(.setup-win) { overflow: hidden; }
+.user-window > .setup-win { height: calc(100% - 8px); margin: 4px 0; }
 .setup-win { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
 .setup-win .small, .entry .small { font-size: 0.85em; }
-.tbl-wrap { overflow: auto; max-height: 100%; }
+.tbl-wrap { flex: 1; min-height: 0; overflow: auto; }
+.tool-table thead th { position: sticky; top: 0; background: #000; }
 .tool-table { border-collapse: collapse; font-size: 0.92em; }
 .tool-table th, .tool-table td { border: 1px solid #333; padding: 2px 6px; text-align: right; white-space: nowrap; }
 .tool-table th { color: #5fd3ff; font-weight: normal; }
 .tool-table td { cursor: pointer; min-width: 3.5em; }
 .tool-table tr.inplace th { color: #6fe06f; }
 .tool-table tr.cur td { background: #0d2633; }
-.tool-table td.sel { background: #5fd3ff; color: #000; }
+.tool-table tr td.sel { background: #5fd3ff; color: #000; }
 .entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .entry input, .pz-grid input {
   font: inherit; background: #111; color: #fff; border: 1px solid #5fd3ff; padding: 4px 6px; min-width: 9em;
@@ -124,6 +134,7 @@ code { color: #ffd84a; }
 .view-legend { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #b5c0c9; pointer-events: none; }
 .view-legend .caliper { color: #fff; font-weight: 700; }
 .view-tools { position: absolute; right: 6px; top: 6px; display: flex; gap: 6px; }
+.view-tools button.on { background: #f2d10a; color: #000; }
 .view-tools button {
   background: #2c343cdd; border: 1px solid #3d4752; border-radius: 6px; padding: 4px 10px; min-height: 34px; font-size: 12px;
 }

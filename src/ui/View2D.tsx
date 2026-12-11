@@ -29,6 +29,8 @@ export function View2D({ m }: { m: Machine }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<View>({ ox: 0, oy: 0, scale: 1, sign: 1 });
   const [measure, setMeasure] = useState<{ z: number; dia: number } | null>(null);
+  // Zoom sur la pièce : utile pour voir le détail des passes.
+  const [zoom, setZoom] = useState(false);
 
   useEffect(() => {
     const c = canvas.current;
@@ -42,7 +44,7 @@ export function View2D({ m }: { m: Machine }) {
     }
     const g = c.getContext('2d')!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    view.current = draw(g, w, h, m, measure?.z ?? null);
+    view.current = draw(g, w, h, m, measure?.z ?? null, zoom);
   });
 
   /** Pied à coulisse : diamètre de la pièce à l'endroit touché. */
@@ -76,6 +78,9 @@ export function View2D({ m }: { m: Machine }) {
         )}
       </div>
       <div className="view-tools">
+        <button type="button" className={zoom ? 'on' : ''} aria-pressed={zoom} onClick={() => setZoom(!zoom)} title="Zoom sur la pièce">
+          Zoom pièce
+        </button>
         <button type="button" onClick={() => m.clearTrace()} title="Effacer la trajectoire">Effacer tracé</button>
         <button
           type="button"
@@ -92,15 +97,15 @@ export function View2D({ m }: { m: Machine }) {
   );
 }
 
-function draw(g: CanvasRenderingContext2D, w: number, h: number, m: Machine, measureZ: number | null): View {
+function draw(g: CanvasRenderingContext2D, w: number, h: number, m: Machine, measureZ: number | null, zoom: boolean): View {
   const st = m.settings;
   const s = m.state;
   // Fenêtre monde (mm) : Z horizontal, rayon vertical.
-  const zLo = -st.chuckLength - 70;
-  const zHi = st.zMax + 30;
-  // Côté outil (X+) : toute la course ; côté opposé : juste le mandrin.
-  const rTool = st.xMaxDia / 2 + 25;
-  const rFar = st.chuckDia / 2 + 35;
+  // Vue normale : toute la course côté outil (X+) et le mandrin côté opposé. Zoom : la pièce seule.
+  const zLo = zoom ? -25 : -st.chuckLength - 70;
+  const zHi = zoom ? st.stockStickout + 35 : st.zMax + 30;
+  const rTool = zoom ? st.stockDia / 2 + 30 : st.xMaxDia / 2 + 25;
+  const rFar = zoom ? st.stockDia / 2 + 12 : st.chuckDia / 2 + 35;
   const scale = Math.min(w / (zHi - zLo), h / (rTool + rFar));
   const ox = (w - (zHi - zLo) * scale) / 2 - zLo * scale;
   const sign = st.xPlusDown ? 1 : -1; // côté de X+ à l'écran

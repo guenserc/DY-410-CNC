@@ -143,7 +143,10 @@ export function Screen({ m }: { m: Machine }) {
   const lastMsgs = s.messages.slice(-6);
 
   return (
-    <div className="screen" onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className={`screen${s.screen === 'tools' || s.screen === 'partZero' || s.screen === 'mdi' ? ' compact' : ''}`}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <div className="scr-top">
         <div className="dro">
           <div className="dro-title">

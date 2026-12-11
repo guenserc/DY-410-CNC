@@ -9,9 +9,11 @@ interface Props {
   value: Settings;
   onSave: (s: Settings) => void;
   onClose: () => void;
+  /** Remet la table d'outils pré-réglée ou vierge (pour s'entraîner aux mesures). */
+  onToolTable: (kind: 'preset' | 'blank') => void;
 }
 
-export function SettingsDialog({ value, onSave, onClose }: Props) {
+export function SettingsDialog({ value, onSave, onClose, onToolTable }: Props) {
   const [s, setS] = useState<Settings>(structuredClone(value));
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const num = (k: keyof Settings) => (
@@ -97,6 +99,17 @@ export function SettingsDialog({ value, onSave, onClose }: Props) {
             <label>Épaisseur du mandrin {num('chuckLength')}</label>
             <label>Diamètre du brut {num('stockDia')}</label>
             <label>Longueur sortie du brut {num('stockStickout')}</label>
+          </fieldset>
+          <fieldset>
+            <legend>Table d'outils et origine pièce (exercices)</legend>
+            <p className="dim">
+              « Pré-réglée » : correcteurs justes, comme si un collègue avait déjà tout mesuré. « Vierge » : correcteurs à zéro
+              et origine pièce par défaut, pour s'entraîner aux mesures par affleurement (manuel chap. 4 et 5).
+            </p>
+            <div className="row">
+              <button type="button" onClick={() => onToolTable('preset')}>Table pré-réglée</button>
+              <button type="button" onClick={() => onToolTable('blank')}>Table vierge</button>
+            </div>
           </fieldset>
         </div>
         <div className="dialog-actions">

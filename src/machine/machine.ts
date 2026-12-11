@@ -9,7 +9,7 @@
  *  - Z = 0 sur la face du mandrin, Z+ vers la droite (vers la contre-pointe).
  */
 import { DEFAULT_SETTINGS, jogIncrementMm, MM_PER_IN, Range, Settings } from './settings';
-import { physicalTool, PhysicalTool, ToolLibrary, totalOffset } from './tools';
+import { blankLibrary, physicalTool, PhysicalTool, presetLibrary, ToolLibrary, totalOffset } from './tools';
 import { cut, holderHits, newStock, Stock } from './stock';
 import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
 import { Action, Context, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
@@ -731,6 +731,20 @@ export class Machine {
     const i = ((index % n) + n) % n;
     this.set({ activeWcs: i });
     this.saveSetup();
+  }
+
+  /** Table d'outils pré-réglée (correcteurs justes) ou vierge (à mesurer), origines par défaut. */
+  resetToolTable(kind: 'preset' | 'blank') {
+    const st = this.settings;
+    const library = kind === 'preset' ? presetLibrary(st.toolStations) : blankLibrary(st.toolStations);
+    this.set({ library, wcs: defaultWcs(st), shift: { x: 0, z: 0 }, lib: null, screen: this.state.screen === 'tools' ? 'main' : this.state.screen });
+    this.saveSetup();
+    this.msg(
+      kind === 'preset'
+        ? 'Table d\'outils pré-réglée et origine pièce sur la face du brut. [simulateur]'
+        : 'Table d\'outils vierge : mesurez les correcteurs (F1 Setup ► F2 Tool) puis l\'origine pièce (F1 Setup ► F1 Part). [manuel chap. 4 et 5]',
+      'help',
+    );
   }
 
   /** Brut neuf (et effacement du tracé). */

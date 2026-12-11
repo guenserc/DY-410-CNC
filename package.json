@@ -1,7 +1,7 @@
 {
   "name": "dy-410-cnc",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Simulateur pédagogique indépendant du tour CNC DY 410",
   "license": "GPL-3.0-only",
   "type": "module",

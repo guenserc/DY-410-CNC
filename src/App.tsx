@@ -97,7 +97,17 @@ export default function App() {
           <Panel m={m} />
         </aside>
       </main>
-      {dialog === 'settings' && <SettingsDialog value={m.settings} onSave={saveAndClose} onClose={() => setDialog(null)} />}
+      {dialog === 'settings' && (
+        <SettingsDialog
+          value={m.settings}
+          onSave={saveAndClose}
+          onClose={() => setDialog(null)}
+          onToolTable={(kind) => {
+            m.resetToolTable(kind);
+            setDialog(null);
+          }}
+        />
+      )}
       {dialog === 'help' && <HelpDialog onClose={closeHelp} />}
       {explainOn && explainText && (
         <div className="explain-bubble" role="status" onClick={() => setExplainText(null)}>
