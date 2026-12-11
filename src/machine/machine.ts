@@ -1,12 +1,24 @@
 /**
  * Cœur de la machine simulée (indépendant de l'affichage).
- * Comportements tirés du chapitre 2 du manuel opérateur (pupitre) et du chapitre 1 (prise d'origine).
+ * Comportements tirés du chapitre 2 du manuel opérateur (pupitre), du chapitre 1 (prise d'origine),
+ * des chapitres 4 et 5 (outils et origine pièce) et des chapitres 10 à 12 (G-code, via l'interpréteur).
+ *
+ * Conventions internes (choix du simulateur) :
+ *  - `pos` est la position du chariot, en mm, X en diamètre. La pointe de l'outil n°1 y coïncide ;
+ *    la pointe de l'outil k est en pos + géométrie(k) (voir tools.ts).
+ *  - Z = 0 sur la face du mandrin, Z+ vers la droite (vers la contre-pointe).
  */
-import { DEFAULT_SETTINGS, jogIncrementMm, Range, Settings } from './settings';
+import { DEFAULT_SETTINGS, jogIncrementMm, MM_PER_IN, Range, Settings } from './settings';
+import { physicalTool, PhysicalTool, ToolLibrary, totalOffset } from './tools';
+import { cut, holderHits, newStock, Stock } from './stock';
+import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
+import { Action, Context, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
+import { GcodeError } from '../gcode/parser';
 
 export type Axis = 'X' | 'Z';
 export type Dir = 1 | -1;
-export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off';
+/** Écrans de la commande. 'tools' = table d'outils (géométrie ou usure), 'partZero' = origine pièce. */
+export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi';
 export type MsgKind = 'info' | 'warn' | 'error' | 'help';
 
 export interface Message {
@@ -16,20 +28,75 @@ export interface Message {
 }
 
 export interface Pos {
-  /** Diamètre (mm) de la pointe d'outil, compté depuis l'axe de broche. */
+  /** Diamètre (mm), compté depuis l'axe de broche. */
   x: number;
-  /** Position Z (mm) de la pointe d'outil, comptée depuis la face du mandrin. */
+  /** Position Z (mm), comptée depuis la face du mandrin. */
   z: number;
 }
 
-interface Move {
-  kind: 'jog' | 'home' | 'rapid';
-  axis: Axis;
-  target: number;
-  rate: number; // mm/min
+/** Un élément de la file d'exécution : mouvement, temporisation ou action (broche, outil…). */
+export interface Move {
+  kind: 'jog' | 'home' | 'rapid' | 'feed' | 'dwell' | 'action';
+  /** Cible du chariot ; un axe absent ne bouge pas. */
+  x?: number;
+  z?: number;
+  /** Vitesse fixe, mm/min (jog, prise d'origine, rapide). */
+  rate?: number;
+  /** Avance programmée (G1/G2/G3) : par tour (G99) ou par minute (G98), en mm. */
+  feed?: { perRev: boolean; value: number };
+  /** Temps restant d'une temporisation G4, s. */
+  seconds?: number;
+  /** Action à exécuter quand elle arrive en tête de file. */
+  run?: () => void;
+  /** Incrément de manivelle (autorisé à couper même si la manivelle « tourne vite »). */
+  mpg?: boolean;
+}
+
+/** Point de la trajectoire tracée dans la vue (position réelle de la pointe d'outil). */
+export interface TracePoint {
+  x: number;
+  z: number;
+  /** 'r' rapide, 'f' travail, 's' début d'un nouveau tracé. */
+  k: 'r' | 'f' | 's';
 }
 
 export type JogMult = 1 | 10 | 100;
+
+/** Colonnes de la table d'outils (manuel p. 4-1 à 4-3). */
+export type LibCol = 'loc' | 'orient' | 'type' | 'x' | 'z' | 'r' | 'vec' | 'desc';
+
+/** Session d'édition de la table d'outils ou de l'écran d'usure (brouillon jusqu'à F10 Save). */
+export interface LibEdit {
+  mode: 'geometry' | 'wear';
+  draft: ToolLibrary;
+  row: number;
+  col: LibCol;
+  /** Entry Mode : absolu ou incrémental (touche F4, manuel p. 4-2). */
+  incremental: boolean;
+  /** Sous-menu : F2 Measure Tool, ou saisie du diamètre de mesure (F1 X Diam). */
+  sub: null | 'measure' | 'xdiam';
+  input: string;
+  dirty: boolean;
+  /** Premier ESC avec des modifications non enregistrées : on prévient, le second abandonne. */
+  escArmed: boolean;
+  returnTo: Screen;
+}
+
+/** Écran « Part Zero » (manuel p. 5-1 à 5-5). */
+export interface PartZeroEdit {
+  axis: 'Z' | 'X';
+  position: string;
+  tool: string;
+  setAll: boolean;
+  field: 'position' | 'tool';
+  /** Affichage du tableau des repères (F9 WCS). */
+  table: boolean;
+}
+
+export interface MdiState {
+  input: string;
+  history: { text: string; ok: boolean }[];
+}
 
 export interface MachineState {
   screen: Screen;
@@ -52,6 +119,8 @@ export interface MachineState {
   held: { axis: Axis; dir: Dir } | null;
   moves: Move[];
   feedHold: boolean;
+  /** Arrêt programmé (M00) : attend CYCLE START. */
+  programStop: boolean;
   singleBlock: boolean;
   feedOverride: number;
   spindle: {
@@ -64,7 +133,7 @@ export interface MachineState {
     manualPct: number;
     /** Mode auto : correction en % de la vitesse programmée. */
     autoOverride: number;
-    /** Vitesse programmée (mot S). */
+    /** Vitesse programmée (mot S) : tr/min en G97, vitesse de coupe en G96. */
     commandedS: number;
     range: Range;
     /** Vitesse réelle (rampe d'accélération), tr/min. */
@@ -74,9 +143,23 @@ export interface MachineState {
   };
   coolant: { auto: boolean; flood: boolean; mist: boolean };
   doorOpen: boolean;
-  /** Origine pièce G54 : position machine (pointe d'outil) du zéro pièce. */
-  workZero: Pos;
-  tool: string;
+  /** Table d'outils enregistrée (F10 Save). */
+  library: ToolLibrary;
+  /** Origines pièce G54..G59, en coordonnées du chariot (pointe de l'outil de référence). */
+  wcs: Pos[];
+  activeWcs: number;
+  /** Décalage posé par G50 X/Z. */
+  shift: Pos;
+  /** Outil en place (poste de tourelle) et correcteur actif. */
+  toolNum: number;
+  offsetNum: number;
+  /** Codes modaux en cours (MDI, puis programmes en phase 3). */
+  modal: Modal;
+  stock: Stock;
+  trace: TracePoint[];
+  lib: LibEdit | null;
+  pz: PartZeroEdit;
+  mdi: MdiState;
   messages: Message[];
   prompt: string;
   /** Fenêtre d'information temporaire (Alt+V, etc.). */
@@ -86,10 +169,14 @@ export interface MachineState {
 }
 
 const LIMIT_EPS = 1e-6;
+/** Au-delà de cette vitesse (mm/min), couper au jog est refusé : il faut passer en lent (choix du simulateur). */
+const MAX_CUT_RATE = 1000;
+/** Nombre maximal de points de trajectoire gardés pour la vue. */
+const MAX_TRACE = 20000;
 
 let msgId = 1;
 
-export function initialState(settings: Settings = DEFAULT_SETTINGS): MachineState {
+export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: SetupData = defaultSetup(settings)): MachineState {
   const start: Pos = { x: Math.min(140, settings.xMaxDia - 40), z: Math.min(250, settings.zMax - 60) };
   return {
     screen: 'home',
@@ -103,6 +190,7 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS): MachineStat
     held: null,
     moves: [],
     feedHold: false,
+    programStop: false,
     singleBlock: false,
     feedOverride: 100,
     spindle: {
@@ -119,8 +207,18 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS): MachineStat
     },
     coolant: { auto: true, flood: false, mist: false },
     doorOpen: false,
-    workZero: { x: 0, z: settings.stockStickout },
-    tool: 'T0101',
+    library: setup.library,
+    wcs: setup.wcs,
+    activeWcs: setup.activeWcs,
+    shift: { x: 0, z: 0 },
+    toolNum: setup.toolNum,
+    offsetNum: setup.offsetNum,
+    modal: defaultModal(settings.units),
+    stock: newStock(settings.stockDia, settings.stockStickout),
+    trace: [],
+    lib: null,
+    pz: { axis: 'Z', position: '0', tool: String(setup.offsetNum), setAll: false, field: 'position', table: false },
+    mdi: { input: '', history: [] },
     messages: [],
     prompt: 'Press CYCLE START to home machine',
     popup: null,
@@ -135,10 +233,13 @@ export class Machine {
   settings: Settings;
   private listeners = new Set<Listener>();
   private version = 0;
+  /** Stockage des réglages (outils, origines). undefined en test = rien n'est écrit. */
+  private storage: Storage | undefined;
 
-  constructor(settings: Settings = DEFAULT_SETTINGS) {
+  constructor(settings: Settings = DEFAULT_SETTINGS, storage: Storage | undefined = globalThis.localStorage) {
     this.settings = settings;
-    this.state = initialState(settings);
+    this.storage = storage;
+    this.state = initialState(settings, loadSetup(settings, storage));
     this.msg('Simulateur pédagogique : appuyez sur CYCLE START pour la prise d\'origine. [manuel p. 1-4, « Machine Home »]', 'help');
   }
 
@@ -152,16 +253,35 @@ export class Machine {
     this.version++;
     this.listeners.forEach((l) => l());
   }
-  private set(patch: Partial<MachineState>) {
+  /** Modifie l'état et prévient l'affichage. Public pour les écrans (screens/*.ts). */
+  update(patch: Partial<MachineState>) {
     this.state = { ...this.state, ...patch };
     this.emit();
   }
+  private set(patch: Partial<MachineState>) {
+    this.update(patch);
+  }
 
   setSettings(s: Settings) {
+    const old = this.settings;
     this.settings = s;
-    this.state = { ...this.state, workZero: { x: 0, z: s.stockStickout } };
-    this.clampSpindle();
+    const patch: Partial<MachineState> = { stock: newStock(s.stockDia, s.stockStickout), trace: [] };
+    // Le brut a changé de longueur : l'ancienne origine pièce n'a plus de sens.
+    if (old.stockStickout !== s.stockStickout) patch.wcs = defaultWcs(s);
+    if (old.toolStations !== s.toolStations) {
+      const setup = loadSetup(s, this.storage);
+      patch.library = setup.library;
+      patch.toolNum = Math.min(this.state.toolNum, s.toolStations);
+    }
+    this.state = { ...this.state, ...patch };
+    this.saveSetup();
     this.emit();
+  }
+
+  /** Enregistre la table d'outils, les origines et l'outil en place (manuel p. 5-8). */
+  saveSetup() {
+    const s = this.state;
+    saveSetup({ library: s.library, wcs: s.wcs, activeWcs: s.activeWcs, toolNum: s.toolNum, offsetNum: s.offsetNum }, this.storage);
   }
 
   // ---------- messages ----------
@@ -184,13 +304,48 @@ export class Machine {
     return jogIncrementMm(this.settings.units, this.state.jog.mult);
   }
 
+  /** Outil physiquement en place sur la tourelle (null = poste vide). */
+  activeTool(): PhysicalTool | null {
+    return physicalTool(this.state.toolNum, this.settings.toolStations);
+  }
+  /** Position réelle de la pointe de l'outil en place, pour une position du chariot. */
+  tipPos(pos: Pos = this.state.pos): Pos {
+    const g = this.activeTool()?.g ?? { x: 0, z: 0 };
+    return { x: pos.x + g.x, z: pos.z + g.z };
+  }
+  /** Correcteur actif (géométrie + usure) du mot T (Tttoo, oo = correcteur, manuel p. 10-2). */
+  activeOffset(): Pos {
+    return totalOffset(this.state.library, this.state.offsetNum);
+  }
+  /** Position du chariot pour laquelle le DRO affiche X0 Z0 avec l'outil et le repère actifs. */
+  zeroSlide(): Pos {
+    const s = this.state;
+    const w = s.wcs[s.activeWcs];
+    const o = this.activeOffset();
+    return { x: w.x + s.shift.x + o.x, z: w.z + s.shift.z + o.z };
+  }
+  /** Libellé du mot T actif, ex. T0101. */
+  toolLabel(): string {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `T${p(this.state.toolNum)}${p(this.state.offsetNum)}`;
+  }
+
   /** Vitesse broche affichée (consigne), tr/min. */
   spindleTarget(): number {
     const sp = this.state.spindle;
     const r = this.settings.spindleRanges[sp.range];
     if (sp.auto) {
       if (sp.commandedS <= 0) return 0;
-      return clamp((sp.commandedS * sp.autoOverride) / 100, r.min, r.max);
+      let rpm = sp.commandedS;
+      if (this.state.modal.css) {
+        // G96 : vitesse de coupe constante, S en m/min (ou pieds/min en G20) ; manuel p. 11-27.
+        const d = Math.abs(this.droPos().x); // diamètre de la pointe dans le repère pièce, mm
+        const dUnit = this.state.modal.units === 'in' ? d / MM_PER_IN : d;
+        const k = this.state.modal.units === 'in' ? 12 : 1000;
+        rpm = dUnit > 1e-3 ? (sp.commandedS * k) / (Math.PI * dUnit) : Infinity;
+        if (this.state.modal.maxRpm > 0) rpm = Math.min(rpm, this.state.modal.maxRpm);
+      }
+      return clamp((rpm * sp.autoOverride) / 100, r.min, r.max);
     }
     return clamp((sp.manualPct / 100) * r.max, r.min, r.max);
   }
@@ -207,18 +362,19 @@ export class Machine {
 
   /** Position affichée par le DRO, en mm (X en diamètre). */
   droPos(): Pos {
-    const { pos, homed, droMachine, workZero, powerOnPos } = this.state;
+    const { pos, homed, droMachine, powerOnPos } = this.state;
     if (!homed) return { x: pos.x - powerOnPos.x, z: pos.z - powerOnPos.z };
     if (droMachine) return { x: pos.x - this.settings.xMaxDia, z: pos.z - this.settings.zMax };
-    return { x: pos.x - workZero.x, z: pos.z - workZero.z };
+    const zero = this.zeroSlide();
+    return { x: pos.x - zero.x, z: pos.z - zero.z };
   }
   /** Distance restante du mouvement en cours, mm. */
   distanceToGo(): Pos {
-    const m = this.state.moves[0];
+    const m = this.state.moves.find((mv) => mv.x !== undefined || mv.z !== undefined);
     const d = { x: 0, z: 0 };
     if (!m) return d;
-    if (m.axis === 'X') d.x = m.target - this.state.pos.x;
-    else d.z = m.target - this.state.pos.z;
+    if (m.x !== undefined) d.x = m.x - this.state.pos.x;
+    if (m.z !== undefined) d.z = m.z - this.state.pos.z;
     return d;
   }
 
@@ -270,10 +426,11 @@ export class Machine {
   /** Appui sur une touche de jog (X+, X−, Z+, Z−). */
   jogPress(axis: Axis, dir: Dir) {
     if (!this.canJog()) return;
+    if (this.state.crash) this.set({ crash: false });
     if (this.state.feedOverride === 0) this.msg('Correction d\'avance à 0 % : l\'axe ne bouge pas. [manuel p. 2-2, « Feedrate Override » ; jog proportionnel = choix du simulateur]', 'help');
     if (this.state.jog.incremental) {
       const from = this.pendingTarget(axis);
-      this.queueMove({ kind: 'jog', axis, target: from + dir * this.jogIncrement, rate: this.jogRate() });
+      this.queueMove({ kind: 'jog', [axis === 'X' ? 'x' : 'z']: from + dir * this.jogIncrement, rate: this.jogRate() });
     } else {
       this.set({ held: { axis, dir } });
       this.msg('339 Jogging...');
@@ -290,13 +447,20 @@ export class Machine {
     const { mpg, mpgAxis } = this.state.jog;
     if (!mpg || !mpgAxis) return;
     if (!this.canJog()) return;
+    if (this.state.crash) this.set({ crash: false });
     const from = this.pendingTarget(mpgAxis);
-    this.queueMove({ kind: 'jog', axis: mpgAxis, target: from + dir * this.jogIncrement, rate: this.settings.jogFast });
+    this.queueMove({ kind: 'jog', [mpgAxis === 'X' ? 'x' : 'z']: from + dir * this.jogIncrement, rate: this.settings.jogFast, mpg: true });
   }
 
+  /** Cible du dernier mouvement en file sur cet axe (ou position actuelle). */
   private pendingTarget(axis: Axis): number {
-    const last = [...this.state.moves].reverse().find((m) => m.axis === axis);
-    return last ? last.target : axis === 'X' ? this.state.pos.x : this.state.pos.z;
+    const key = axis === 'X' ? 'x' : 'z';
+    const last = [...this.state.moves].reverse().find((m) => m[key] !== undefined);
+    return last ? (last[key] as number) : this.state.pos[key];
+  }
+  /** Position du chariot à la fin de tout ce qui est en file. */
+  private pendingPos(): Pos {
+    return { x: this.pendingTarget('X'), z: this.pendingTarget('Z') };
   }
   private queueMove(m: Move) {
     this.set({ moves: [...this.state.moves, m] });
@@ -314,6 +478,10 @@ export class Machine {
       this.msg('Porte du carter ouverte : fermez-la avant CYCLE START. [réglage du simulateur : comportement réel inconnu]', 'warn');
       return;
     }
+    if (s.programStop) {
+      this.set({ programStop: false, prompt: '' });
+      return;
+    }
     if (s.feedHold) {
       this.set({ feedHold: false });
       this.msg('Feed hold off');
@@ -324,9 +492,13 @@ export class Machine {
       this.startHoming();
       return;
     }
+    if (s.screen === 'mdi') {
+      this.mdiRun();
+      return;
+    }
     if (s.screen === 'main') {
       this.msg('No job loaded', 'warn');
-      this.msg('Chargement et exécution de programmes : phase 3 du simulateur. [manuel p. 2-2, « Cycle Start »]', 'help');
+      this.msg('Chargement et exécution de programmes : phase 3 du simulateur. En attendant, F3 MDI exécute une ligne à la fois. [manuel p. 2-2, « Cycle Start » ; p. 3-2, « F3 – MDI »]', 'help');
     }
   }
 
@@ -336,8 +508,8 @@ export class Machine {
       screen: 'main',
       held: null,
       moves: [
-        { kind: 'home', axis: 'X', target: st.xMaxDia, rate: st.homingRate },
-        { kind: 'home', axis: 'Z', target: st.zMax, rate: st.homingRate },
+        { kind: 'home', x: st.xMaxDia, rate: st.homingRate },
+        { kind: 'home', z: st.zMax, rate: st.homingRate },
       ],
       prompt: '',
     });
@@ -361,6 +533,7 @@ export class Machine {
       moves: [],
       held: null,
       feedHold: false,
+      programStop: false,
       spindle: s.spindle.auto ? { ...s.spindle, running: false, paused: false } : s.spindle,
       coolant: s.coolant.auto ? { ...s.coolant, flood: false, mist: false } : s.coolant,
       prompt: s.homed ? '' : 'Press CYCLE START to home machine',
@@ -384,9 +557,10 @@ export class Machine {
     // Retour au point G28 (origine machine) : X d'abord pour dégager l'outil, puis Z.
     this.set({
       held: null,
+      crash: false,
       moves: [
-        { kind: 'rapid', axis: 'X', target: st.xMaxDia, rate: st.rapidRate },
-        { kind: 'rapid', axis: 'Z', target: st.zMax, rate: st.rapidRate },
+        { kind: 'rapid', x: st.xMaxDia, rate: st.rapidRate },
+        { kind: 'rapid', z: st.zMax, rate: st.rapidRate },
       ],
     });
     this.msg('Tool check: moving to G28 position');
@@ -409,6 +583,7 @@ export class Machine {
       moves: [],
       held: null,
       feedHold: false,
+      programStop: false,
       spindle: { ...s.spindle, running: false, paused: false },
       coolant: { ...s.coolant, flood: false, mist: false },
     });
@@ -429,7 +604,6 @@ export class Machine {
     const sp = this.state.spindle;
     if (sp.auto) this.set({ spindle: { ...sp, autoOverride: Math.min(200, sp.autoOverride + 10) } });
     else this.set({ spindle: { ...sp, manualPct: Math.min(100, sp.manualPct + 5) } });
-    this.clampSpindle();
   }
   spindleMinus() {
     const sp = this.state.spindle;
@@ -439,9 +613,6 @@ export class Machine {
   spindle100() {
     const sp = this.state.spindle;
     this.set({ spindle: { ...sp, autoOverride: 100, manualPct: 50 } });
-  }
-  private clampSpindle() {
-    /* les bornes de gamme sont appliquées dans spindleTarget() */
   }
   spindleDir(dir: 'cw' | 'ccw') {
     const sp = this.state.spindle;
@@ -529,6 +700,183 @@ export class Machine {
     }
   }
 
+  // ---------- outils et repères ----------
+
+  /**
+   * Change d'outil et/ou de correcteur (mot T, manuel p. 10-2). Un tt différent fait tourner la tourelle.
+   * La tourelle est supposée motorisée, à indexation instantanée (hypothèse : machine réelle inconnue).
+   */
+  selectTool(tool: number, offset: number) {
+    const s = this.state;
+    if (tool !== s.toolNum) {
+      this.set({ toolNum: tool, offsetNum: offset });
+      const t = this.activeTool();
+      this.msg(`Tool change: T${pad(tool)}${pad(offset)}${t ? ' ' + t.description : ' (empty station)'}`);
+      // La nouvelle pointe arrive-t-elle dans la pièce ou le mandrin ?
+      const tip = this.tipPos();
+      if (this.inChuck(tip) || (t && (cut(s.stock, t, tip, false) > 0 || holderHits(s.stock, t, tip)))) {
+        this.set({ crash: true, moves: [], held: null });
+        this.msg('La tourelle a tourné trop près de la pièce : l\'outil a percuté ! Changez d\'outil loin de la pièce (TOOL CHECK ou G28 avant). [manuel p. 11-5 : la position G28 est la position habituelle de changement d\'outil ; choc = sécurité pédagogique du simulateur]', 'error');
+      }
+    } else {
+      this.set({ offsetNum: offset });
+      this.msg(`Tool offset ${pad(offset)} active`);
+    }
+    this.saveSetup();
+  }
+
+  /** Choix du repère pièce actif (Alt+1 à Alt+6, Alt+ +/−, F6/F7 de l'écran Part ; manuel p. 2-8 et 5-8). */
+  selectWcs(index: number) {
+    const n = this.state.wcs.length;
+    const i = ((index % n) + n) % n;
+    this.set({ activeWcs: i });
+    this.saveSetup();
+  }
+
+  /** Brut neuf (et effacement du tracé). */
+  newStock() {
+    this.set({ stock: newStock(this.settings.stockDia, this.settings.stockStickout), trace: [], crash: false });
+    this.msg(`Brut neuf : Ø${this.settings.stockDia} mm, sortie ${this.settings.stockStickout} mm. [simulateur]`, 'help');
+  }
+  clearTrace() {
+    this.set({ trace: [] });
+  }
+
+  // ---------- exécution de G-code (MDI, puis programmes en phase 3) ----------
+
+  /** Ce que l'interpréteur doit savoir de la machine. */
+  gcodeContext(): Context {
+    return { settings: this.settings, library: this.state.library, wcs: this.state.wcs, home: { x: this.settings.xMaxDia, z: this.settings.zMax } };
+  }
+  /** État de départ de l'interpréteur : position de fin de file, modaux, outil, repère. */
+  progState(): ProgState {
+    const s = this.state;
+    return { pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift } };
+  }
+
+  /**
+   * Interprète et met en file une ligne de G-code. Renvoie false si la ligne est refusée.
+   * Les erreurs affichent le message de la commande (numéro du chap. 15) puis une aide en français.
+   */
+  runBlock(text: string): boolean {
+    const interp = new Interpreter(this.gcodeContext(), this.progState());
+    let actions: Action[];
+    try {
+      actions = interp.block(text);
+    } catch (e) {
+      if (!(e instanceof GcodeError)) throw e;
+      this.msg(`${e.code ?? ''} ${e.message}`.trim(), 'error');
+      if (e.help) this.msg(e.help, 'help');
+      return false;
+    }
+    interp.warnings.forEach((w) => this.msg(w, 'warn'));
+    const moves = actions.map((a) => this.actionToMove(a));
+    this.set({ moves: [...this.state.moves, ...moves], crash: false, trace: [...this.state.trace, { ...this.tipPos(), k: 's' }] });
+    return true;
+  }
+
+  /** Convertit une action de l'interpréteur en élément de file. */
+  private actionToMove(a: Action): Move {
+    switch (a.type) {
+      case 'move':
+        return a.rapid ? { kind: 'rapid', x: a.x, z: a.z, rate: this.settings.rapidRate } : { kind: 'feed', x: a.x, z: a.z, feed: a.feed };
+      case 'dwell':
+        return { kind: 'dwell', seconds: a.seconds };
+      default:
+        return { kind: 'action', run: () => this.applyAction(a) };
+    }
+  }
+
+  /** Effet d'une action non motrice, au moment où elle arrive en tête de file. */
+  private applyAction(a: Action) {
+    const s = this.state;
+    switch (a.type) {
+      case 'modal':
+        this.set({ modal: a.modal });
+        break;
+      case 'wcs':
+        this.selectWcs(a.index);
+        break;
+      case 'shift':
+        this.set({ shift: a.shift });
+        break;
+      case 'tool':
+        this.selectTool(a.tool, a.offset);
+        break;
+      case 'speed': {
+        this.set({ spindle: { ...s.spindle, commandedS: a.s } });
+        const r = this.settings.spindleRanges[s.spindle.range];
+        if (!a.css && (a.s > r.max || a.s < r.min)) {
+          this.msg(`S${a.s} hors de la gamme ${s.spindle.range} (${r.min}-${r.max} tr/min) : la vitesse est bornée. Changez de gamme broche arrêtée. [plaque des gammes (photo) ; bornage = choix du simulateur]`, 'warn');
+        }
+        break;
+      }
+      case 'spindle':
+        this.programSpindle(a.dir);
+        break;
+      case 'coolant':
+        if (!s.coolant.auto) {
+          this.msg('Arrosage en MAN : M7/M8/M9 sont ignorés. Repassez en AUTO. [manuel p. 2-4, « Coolant (Auto/Man) »]', 'help');
+          break;
+        }
+        this.set({ coolant: { ...s.coolant, mist: a.what === 'mist' ? true : a.what === 'off' ? false : s.coolant.mist, flood: a.what === 'flood' ? true : a.what === 'off' ? false : s.coolant.flood } });
+        break;
+      case 'stop':
+        if (a.optional) {
+          this.msg('M01 : arrêt optionnel désactivé, ignoré. [manuel p. 12-3]');
+        } else {
+          this.set({ programStop: true, prompt: 'Press CYCLE START to continue' });
+          this.msg('M00 Stop for operator');
+        }
+        break;
+      case 'end':
+        this.msg('Program end (M02/M30)');
+        break;
+      case 'comment':
+        this.msg(a.text);
+        break;
+    }
+  }
+
+  /** M3/M4/M5 : seulement si la broche est en AUTO (manuel p. 2-4, « Spindle (Auto/Man) »). */
+  private programSpindle(dir: 'cw' | 'ccw' | 'stop') {
+    const s = this.state;
+    const sp = s.spindle;
+    if (!sp.auto) {
+      this.msg('Broche en MAN : M3/M4/M5 du programme sont ignorés. Passez AUTO SPINDLE en AUTO (voyant allumé). [manuel p. 2-4, « Spindle (Auto/Man) »]', 'help');
+      return;
+    }
+    if (dir === 'stop') {
+      this.set({ spindle: { ...sp, running: false, paused: false } });
+      return;
+    }
+    if (this.settings.doorInterlock && s.doorOpen) {
+      this.msg('Porte du carter ouverte : la broche ne démarre pas. [réglage du simulateur : comportement réel inconnu]', 'warn');
+      this.cycleCancel();
+      return;
+    }
+    this.set({ spindle: { ...sp, running: true, paused: false, dir } });
+    if (sp.commandedS <= 0) this.msg('Broche commandée sans vitesse : programmez S (ex. S800 M3). [manuel p. 10-2, « S »]', 'help');
+  }
+
+  /** CYCLE START sur l'écran MDI : exécute la ligne saisie (manuel p. 3-2, « F3 – MDI »). */
+  mdiRun() {
+    const s = this.state;
+    const text = s.mdi.input.trim();
+    if (!text) {
+      this.msg('Block? Tapez une ligne de G-code puis CYCLE START. [manuel p. 3-2]', 'help');
+      return;
+    }
+    if (!s.homed) {
+      this.msg('Machine not homed', 'error');
+      this.msg('Faites la prise d\'origine avant le MDI (ESC, puis CYCLE START sur l\'écran principal). [manuel p. 1-4]', 'help');
+      return;
+    }
+    const ok = this.runBlock(text);
+    const history = [...this.state.mdi.history, { text, ok }].slice(-12);
+    this.set({ mdi: { input: ok ? '' : text, history } });
+  }
+
   // ---------- écran ----------
   setScreen(screen: Screen) {
     this.set({ screen, popup: null });
@@ -547,132 +895,254 @@ export class Machine {
     const s = this.state;
     if (s.popup) return this.clearPopup();
     if (this.busy) return this.cycleCancel();
-    if (s.screen === 'home') {
-      this.set({ screen: 'main', prompt: 'Press CYCLE START to home machine' });
-      this.msg('Machine not homed', 'warn');
-      return;
+    if (s.jog.keyboardPanel && s.screen === 'mdi') return this.toggleKeyboardPanel(); // manuel p. 2-7
+    switch (s.screen) {
+      case 'home':
+        this.set({ screen: 'main', prompt: 'Press CYCLE START to home machine' });
+        this.msg('Machine not homed', 'warn');
+        return;
+      case 'setup':
+      case 'shutdown':
+      case 'mdi':
+        return this.setScreen('main');
+      case 'partZero':
+        if (s.pz.table) return this.set({ pz: { ...s.pz, table: false } });
+        return this.setScreen('setup');
+      case 'tools': {
+        const lib = s.lib;
+        if (!lib) return this.setScreen('main');
+        if (lib.sub) return this.set({ lib: { ...lib, sub: null, input: '' } });
+        if (lib.dirty && !lib.escArmed) {
+          this.set({ lib: { ...lib, escArmed: true } });
+          this.msg('Modifications non enregistrées : F10 Save pour les garder, ESC encore pour les abandonner. [précaution du simulateur]', 'warn');
+          return;
+        }
+        this.set({ lib: null, screen: lib.returnTo });
+        return;
+      }
     }
-    if (s.screen === 'setup' || s.screen === 'shutdown') this.setScreen('main');
   }
   powerOff() {
     this.set({ screen: 'off', moves: [], held: null, spindle: { ...this.state.spindle, running: false } });
   }
   powerOn() {
-    const st = initialState(this.settings);
-    this.state = { ...st, pos: this.state.pos, powerOnPos: { ...this.state.pos } };
+    const st = initialState(this.settings, loadSetup(this.settings, this.storage));
+    // La pièce et la tourelle restent telles quelles : seule la commande redémarre.
+    const s = this.state;
+    this.state = { ...st, pos: s.pos, powerOnPos: { ...s.pos }, stock: s.stock, library: s.library, wcs: s.wcs, activeWcs: s.activeWcs, toolNum: s.toolNum, offsetNum: s.offsetNum };
     this.msg('Simulateur pédagogique : appuyez sur CYCLE START pour la prise d\'origine. [manuel p. 1-4, « Machine Home »]', 'help');
   }
 
   // ---------- simulation ----------
+
+  /** Vitesse d'un mouvement en file, mm/min (0 = attend). */
+  private moveRate(m: Move): number {
+    if (m.kind === 'feed' && m.feed) {
+      // Avance par tour (G99) = F × vitesse réelle de broche ; par minute (G98) = F (manuel p. 11-27).
+      const base = m.feed.perRev ? m.feed.value * this.state.spindle.actualRpm : m.feed.value;
+      return (base * this.state.feedOverride) / 100;
+    }
+    // G0 : la correction d'avance n'agit pas sur les rapides (manuel p. 11-2, « CAUTION »).
+    return m.rate ?? 0;
+  }
+
   /** Avance la simulation de dt secondes. */
   tick(dt: number) {
     if (dt <= 0) return;
-    const s = this.state;
     let changed = false;
-    const pos = { ...s.pos };
-    let moves = s.moves;
-    let held = s.held;
-    let homed = s.homed;
     const st = this.settings;
 
     // Broche : rampe vers la consigne.
     const target = this.spindleTurning() ? this.spindleTarget() : 0;
-    let sp = s.spindle;
-    if (sp.actualRpm !== target || sp.actualRpm > 0) {
+    const sp0 = this.state.spindle;
+    if (sp0.actualRpm !== target || sp0.actualRpm > 0) {
       const accel = 3000 * dt; // tr/min par seconde
-      const rpm = sp.actualRpm < target ? Math.min(target, sp.actualRpm + accel) : Math.max(target, sp.actualRpm - accel);
-      const sign = sp.dir === 'cw' ? 1 : -1;
-      sp = { ...sp, actualRpm: rpm, angle: (sp.angle + sign * rpm * 6 * dt) % 360 };
+      const rpm = sp0.actualRpm < target ? Math.min(target, sp0.actualRpm + accel) : Math.max(target, sp0.actualRpm - accel);
+      const sign = sp0.dir === 'cw' ? 1 : -1;
+      this.state = { ...this.state, spindle: { ...sp0, actualRpm: rpm, angle: (sp0.angle + sign * rpm * 6 * dt) % 360 } };
       changed = true;
     }
 
-    if (!s.estop && s.screen !== 'off') {
+    if (!this.state.estop && this.state.screen !== 'off') {
       const lim = { xMin: st.xMinDia, xMax: st.xMaxDia, zMin: st.zMin, zMax: st.zMax };
+
       // Jog continu.
+      const held = this.state.held;
       if (held) {
+        const pos = { ...this.state.pos };
         const v = (this.jogRate() / 60) * dt * held.dir;
         const key = held.axis === 'X' ? 'x' : 'z';
         const next = pos[key] + v;
         const lo = held.axis === 'X' ? lim.xMin : lim.zMin;
         const hi = held.axis === 'X' ? lim.xMax : lim.zMax;
         pos[key] = clamp(next, lo, hi);
-        if (next > hi + LIMIT_EPS || next < lo - LIMIT_EPS) {
-          held = null;
-          this.limitMsg(key === 'x' ? 'X' : 'Z', next > hi ? 1 : -1, homed);
+        const res = this.sweep(this.state.pos, pos, 'jog', this.jogRate());
+        this.state = { ...this.state, pos: res.pos };
+        if (res.stop) this.state = { ...this.state, held: null, moves: [] };
+        else if (next > hi + LIMIT_EPS || next < lo - LIMIT_EPS) {
+          this.state = { ...this.state, held: null };
+          this.limitMsg(held.axis, next > hi ? 1 : -1, this.state.homed);
         }
         changed = true;
       }
-      // Mouvements en file (jog incrémental, prise d'origine, rapides).
+
+      // File d'exécution (jog incrémental, prise d'origine, rapides, avances, actions).
       let budget = dt;
-      while (moves.length && budget > 0) {
-        const m = moves[0];
-        if (s.feedHold && m.kind !== 'jog') break;
-        const key = m.axis === 'X' ? 'x' : 'z';
-        const lo = m.axis === 'X' ? lim.xMin : lim.zMin;
-        const hi = m.axis === 'X' ? lim.xMax : lim.zMax;
-        const tgt = clamp(m.target, lo, hi);
-        const dist = tgt - pos[key];
-        const speed = m.rate / 60; // mm/s
-        if (speed <= 0) break;
-        const step = speed * budget;
-        if (Math.abs(dist) <= step) {
-          pos[key] = tgt;
-          budget -= Math.abs(dist) / speed;
-          moves = moves.slice(1);
-          if (tgt !== m.target) this.limitMsg(m.axis, m.target > hi ? 1 : -1, homed);
-          if (m.kind === 'home') {
-            if (m.axis === 'X') this.msg('Homing Z to plus limit...');
-            else {
-              homed = true;
-              this.msg('Machine home set');
-              this.msg('Prise d\'origine terminée : le DRO affiche maintenant la position pièce (G54) ; Alt+D bascule en position machine. [manuel p. 1-1, « DRO display » ; p. 2-7, Hot Keys]', 'help');
-            }
-          }
-        } else {
-          pos[key] += Math.sign(dist) * step;
-          budget = 0;
-        }
+      while (this.state.moves.length && budget > 0) {
+        const m = this.state.moves[0];
+        const s = this.state;
+        if ((s.feedHold || s.programStop) && m.kind !== 'jog') break;
         changed = true;
+
+        if (m.kind === 'action') {
+          this.state = { ...s, moves: s.moves.slice(1) };
+          m.run?.();
+          continue;
+        }
+        if (m.kind === 'dwell') {
+          const left = (m.seconds ?? 0) - budget;
+          if (left <= 0) {
+            budget = -left;
+            this.state = { ...s, moves: s.moves.slice(1) };
+          } else {
+            this.state = { ...s, moves: [{ ...m, seconds: left }, ...s.moves.slice(1)] };
+            budget = 0;
+          }
+          continue;
+        }
+
+        // Mouvement linéaire vers la cible (les axes absents ne bougent pas).
+        let tgt = { x: m.x ?? s.pos.x, z: m.z ?? s.pos.z };
+        if (m.kind === 'jog' || m.kind === 'home') tgt = { x: clamp(tgt.x, lim.xMin, lim.xMax), z: clamp(tgt.z, lim.zMin, lim.zMax) };
+        const rate = this.moveRate(m);
+        if (rate <= 0) {
+          if (m.kind === 'feed' && m.feed?.perRev && !this.spindleTurning()) {
+            this.msg('Avance par tour (G99) broche arrêtée : l\'axe ne peut pas avancer. Lancez la broche (S… M3) ou passez en G98 (mm/min). [manuel p. 11-27 ; arrêt = choix du simulateur]', 'error');
+            this.cycleCancel();
+          }
+          break;
+        }
+        const dz = tgt.z - s.pos.z;
+        const dx = tgt.x - s.pos.x;
+        const dist = Math.hypot(dx, dz);
+        const speed = rate / 60; // mm/s
+        const step = speed * budget;
+        const reached = dist <= step;
+        const next = reached ? tgt : { x: s.pos.x + (dx / dist) * step, z: s.pos.z + (dz / dist) * step };
+        const res = this.sweep(s.pos, next, m.kind, m.mpg ? 0 : rate);
+        this.state = { ...this.state, pos: res.pos };
+        if (m.kind === 'rapid' || m.kind === 'feed') this.addTrace(m.kind === 'rapid' ? 'r' : 'f');
+        if (res.stop) {
+          this.state = { ...this.state, moves: [], held: null };
+          break;
+        }
+        if (!reached) {
+          budget = 0;
+          break;
+        }
+        budget -= dist / speed;
+        this.state = { ...this.state, moves: this.state.moves.slice(1) };
+        // Cible hors course (jog, prise d'origine) : on s'est arrêté sur la limite.
+        if (m.x !== undefined && tgt.x !== m.x) this.limitMsg('X', m.x > tgt.x ? 1 : -1, this.state.homed);
+        else if (m.z !== undefined && tgt.z !== m.z) this.limitMsg('Z', m.z > tgt.z ? 1 : -1, this.state.homed);
+        if (m.kind === 'home') this.homeStepDone(m);
       }
     }
 
-    if (!changed) return;
-    this.state = { ...this.state, pos, moves, held, homed, spindle: sp };
-    this.checkCollision();
-    this.emit();
+    if (changed) this.emit();
+  }
+
+  private homeStepDone(m: Move) {
+    if (m.x !== undefined) {
+      this.msg('Homing Z to plus limit...');
+      return;
+    }
+    this.state = { ...this.state, homed: true };
+    this.msg('Machine home set');
+    this.msg('Prise d\'origine terminée : le DRO affiche maintenant la position pièce (G54) ; Alt+D bascule en position machine. [manuel p. 1-1, « DRO display » ; p. 2-7, Hot Keys]', 'help');
+  }
+
+  /** Ajoute la position actuelle de la pointe au tracé. */
+  private addTrace(k: 'r' | 'f') {
+    const tip = this.tipPos();
+    const trace = this.state.trace;
+    const last = trace[trace.length - 1];
+    if (last && last.k === k && Math.abs(last.x - tip.x) < 0.02 && Math.abs(last.z - tip.z) < 0.02) return;
+    const next = trace.length >= MAX_TRACE ? trace.slice(-MAX_TRACE / 2) : trace.slice();
+    next.push({ ...tip, k });
+    this.state = { ...this.state, trace: next };
+  }
+
+  /**
+   * Déplace le chariot de `from` à `to` par petits pas en vérifiant le contact de l'outil avec
+   * le mandrin et la pièce, et enlève la matière si la coupe est possible.
+   * Renvoie la position atteinte et s'il faut tout arrêter.
+   */
+  private sweep(from: Pos, to: Pos, kind: Move['kind'], rate: number): { pos: Pos; stop: boolean } {
+    const tool = this.activeTool();
+    const g = tool?.g ?? { x: 0, z: 0 };
+    const stock = this.state.stock;
+    const d = Math.hypot(to.x - from.x, to.z - from.z);
+    const n = Math.max(1, Math.ceil(d / 0.1));
+    let last = from;
+    for (let k = 1; k <= n; k++) {
+      const p = k === n ? to : { x: from.x + ((to.x - from.x) * k) / n, z: from.z + ((to.z - from.z) * k) / n };
+      const tip = { x: p.x + g.x, z: p.z + g.z };
+      if (this.inChuck(tip)) {
+        this.state = { ...this.state, crash: true, estop: true, spindle: { ...this.state.spindle, running: false } };
+        this.msg('COLLISION outil / mandrin ! Arrêt d\'urgence simulé. Relâchez l\'arrêt d\'urgence puis dégagez l\'outil. [sécurité pédagogique du simulateur]', 'error');
+        return { pos: last, stop: true };
+      }
+      if (tool) {
+        if (holderHits(stock, tool, tip)) {
+          this.state = { ...this.state, crash: true };
+          this.msg('Le porte-outil heurte la pièce : la plaquette ne peut couper que sur sa longueur. Dégagez et attaquez par la face (Z) ou prenez moins de profondeur. [sécurité pédagogique du simulateur]', 'error');
+          return { pos: last, stop: true };
+        }
+        const area = cut(stock, tool, tip, false);
+        if (area > 1e-6) {
+          if (!this.spindleTurning()) {
+            this.state = { ...this.state, crash: true };
+            this.msg('Outil contre la pièce, broche arrêtée ! Sur la machine, l\'outil casserait. [sécurité pédagogique du simulateur]', 'error');
+            return { pos: last, stop: true };
+          }
+          if (kind === 'rapid' || kind === 'home') {
+            this.state = { ...this.state, crash: true };
+            this.msg('Mouvement rapide dans la matière : choc ! Les rapides (G00) servent à approcher, la coupe se fait en G01 avec une avance F. [manuel p. 11-2 ; choc = sécurité pédagogique du simulateur]', 'error');
+            return { pos: last, stop: true };
+          }
+          if (kind === 'jog' && rate > MAX_CUT_RATE) {
+            this.msg(`Avance trop rapide pour couper (${Math.round(rate)} mm/min). Passez en jog lent (tortue) ou baissez la correction d'avance. [choix du simulateur]`, 'warn');
+            return { pos: last, stop: true };
+          }
+          if (tool.shape === 'drill' && Math.abs(tip.x) > 1) {
+            this.msg('Foret décentré : il doit percer sur l\'axe (X0). Le trou sera plus grand et le foret risque de casser. [sécurité pédagogique du simulateur]', 'warn');
+          }
+          cut(stock, tool, tip, true);
+        }
+      }
+      last = p;
+    }
+    return { pos: to, stop: false };
+  }
+
+  /** La pointe est-elle dans le mandrin ? */
+  private inChuck(tip: Pos): boolean {
+    const st = this.settings;
+    const r = Math.abs(tip.x) / 2;
+    return tip.z <= 0 && tip.z >= -st.chuckLength && r <= st.chuckDia / 2;
   }
 
   private limitMsg(axis: Axis, dir: Dir, homed: boolean) {
     if (homed) this.msg(`${axis} axis travel limit ${dir > 0 ? '+' : '-'}`, 'warn');
     else this.msg(`407 limit (${axis}${dir > 0 ? '+' : '-'}) tripped`, 'error');
   }
-
-  /** Contact de la pointe d'outil avec le mandrin ou le brut. */
-  private checkCollision() {
-    const st = this.settings;
-    const { pos } = this.state;
-    const r = Math.abs(pos.x) / 2;
-    const inChuck = pos.z <= 0 && pos.z >= -st.chuckLength && r <= st.chuckDia / 2;
-    const inStock = pos.z <= st.stockStickout && pos.z >= 0 && r <= st.stockDia / 2;
-    if (!inChuck && !inStock) {
-      if (this.state.crash) this.state = { ...this.state, crash: false };
-      return;
-    }
-    if (this.state.crash) return;
-    const stop = { moves: [], held: null, crash: true };
-    if (inChuck) {
-      this.state = { ...this.state, ...stop, estop: true, spindle: { ...this.state.spindle, running: false } };
-      this.msg('COLLISION outil / mandrin ! Arrêt d\'urgence simulé. Relâchez l\'arrêt d\'urgence puis dégagez l\'outil. [sécurité pédagogique du simulateur]', 'error');
-    } else if (this.spindleTurning()) {
-      this.state = { ...this.state, ...stop };
-      this.msg('Outil au contact de la pièce. L\'enlèvement de matière arrive en phase 2 : dégagez l\'outil. [simulateur]', 'warn');
-    } else {
-      this.state = { ...this.state, ...stop };
-      this.msg('Outil contre la pièce, broche arrêtée ! Sur la machine, l\'outil casserait. [sécurité pédagogique du simulateur]', 'error');
-    }
-  }
 }
 
 export function clamp(v: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, v));
+}
+
+function pad(n: number) {
+  return String(n).padStart(2, '0');
 }

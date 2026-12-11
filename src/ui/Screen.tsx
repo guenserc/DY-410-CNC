@@ -112,7 +112,7 @@ export function Screen({ m }: { m: Machine }) {
         </div>
         <div className="status">
           <div>Job Name : <span className="v">(none)</span></div>
-          <div>Tool : <span className="v">{s.tool}</span></div>
+          <div>Tool : <span className="v">{m.toolLabel()}</span></div>
           <div>Feedrate : <span className="v">{s.feedOverride}%</span></div>
           <div>
             Spindle : <span className="v">{rpm}</span> <span className="v">{s.spindle.auto ? 'A' : 'M'}</span>{' '}
