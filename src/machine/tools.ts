@@ -39,6 +39,14 @@ export interface ToolRow {
   noseRadius: number;
   /** Nose Vector 1 à 8 ; 0 = pas encore renseigné. */
   noseVector: number;
+  /**
+   * Spin Dir, Max Spin (G50) et Coolant (manuel p. 4-2) : sens de broche, vitesse maxi et arrosage de
+   * l'outil. Ils servent quand un programme est généré par Intercon (« A G50 is posted with the tool
+   * change ») ; ils n'agissent pas sur un programme G-code écrit à la main.
+   */
+  spinDir: 'Off' | 'CW' | 'CCW';
+  maxSpin: number;
+  coolant: 'Off' | 'Flood' | 'Mist';
   description: string;
   /** Usure (écran F9 Tool Wear), ajoutée aux correcteurs de géométrie (manuel p. 4-4). */
   xWear: number;
@@ -93,9 +101,43 @@ export function physicalTool(station: number, stations: number): PhysicalTool | 
   return PHYSICAL_TOOLS[station - 1] ?? null;
 }
 
-/** Ligne vide (poste sans outil). */
+/**
+ * Nombre de lignes (correcteurs) de la table. Il peut y en avoir plus que de postes : un même outil peut
+ * avoir plusieurs correcteurs en mettant le même Tool Loc sur plusieurs lignes (manuel p. 4-1, « Tool Loc »).
+ * La capture du manuel montre au moins 10 lignes ; 20 est un choix du simulateur.
+ */
+export const OFFSET_ROWS = 20;
+
+/** Ligne vide (poste sans outil). Valeurs par défaut reprises de la capture du manuel p. 4-1. */
 function emptyRow(n: number): ToolRow {
-  return { loc: n, orient: 'OD', type: 'Turning', xOffset: 0, zOffset: 0, noseRadius: 0, noseVector: 0, description: '', xWear: 0, zWear: 0 };
+  return {
+    loc: n, orient: 'OD', type: 'Turning', xOffset: 0, zOffset: 0, noseRadius: 0, noseVector: 0,
+    spinDir: 'CW', maxSpin: 0, coolant: 'Flood', description: '', xWear: 0, zWear: 0,
+  };
+}
+
+/** Nose Vector des outils fournis (figures « Imaginary Tool Nose », manuel p. 11-9). */
+const PRESET_VECTORS: Record<ToolShape, number> = { turning: 3, finishing: 3, grooving: 8, threading: 8, drill: 7, boring: 2 };
+
+/**
+ * Nose Vectors suggérés par le schéma d'aide selon Tool Orient et Tool Type (manuel p. 4-6 et 4-7).
+ * Le manuel ne donne qu'un exemple : OD + Turn = 3, 8, 4 (p. 4-6). Les autres cas sont déduits des
+ * directions de la p. 11-9 (1 = Z+X+, 2 = Z−X+, 3 = Z−X−, 4 = Z+X−, 5 = Z+, 6 = X+, 7 = Z−, 8 = X−) :
+ * hypothèse du simulateur, à comparer avec l'écran réel.
+ */
+export function suggestedVectors(orient: ToolOrient, type: string): number[] {
+  const narrow = ['Grooving', 'Cutoff', 'Threading'].includes(type);
+  const axial = ['Drill', 'Tap', 'Ream'].includes(type);
+  switch (orient) {
+    case 'OD':
+      return narrow ? [8] : [3, 8, 4];
+    case 'ID':
+      return axial ? [7] : narrow ? [6] : [2, 6, 1];
+    case 'FFace':
+      return axial ? [7] : narrow ? [7] : [2, 7, 3];
+    case 'RFace':
+      return narrow ? [5] : [1, 5, 4];
+  }
 }
 
 /**
@@ -104,23 +146,21 @@ function emptyRow(n: number): ToolRow {
  */
 export function presetLibrary(stations: number): ToolLibrary {
   const rows: ToolRow[] = [];
-  for (let n = 1; n <= stations; n++) {
+  for (let n = 1; n <= Math.max(stations, OFFSET_ROWS); n++) {
     const t = physicalTool(n, stations);
     if (!t) {
       rows.push(emptyRow(n));
       continue;
     }
     rows.push({
-      loc: n,
+      ...emptyRow(n),
       orient: t.orient,
       type: t.type,
       xOffset: round4(-t.g.x),
       zOffset: round4(-t.g.z),
       noseRadius: t.noseRadius,
-      noseVector: 0,
+      noseVector: PRESET_VECTORS[t.shape],
       description: t.description,
-      xWear: 0,
-      zWear: 0,
     });
   }
   return { rows, xDiam: null, zRef: null };

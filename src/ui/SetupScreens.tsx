@@ -10,6 +10,7 @@ import { useEffect, useRef } from 'react';
 import type React from 'react';
 import type { LibCol, Machine } from '../machine/machine';
 import { MM_PER_IN } from '../machine/settings';
+import { suggestedVectors } from '../machine/tools';
 import * as S from '../machine/screens';
 import { useMachine } from './useMachine';
 
@@ -20,16 +21,61 @@ function fmtLen(m: Machine, mm: number | null, digits?: number): string {
   return (inch ? mm / MM_PER_IN : mm).toFixed(digits ?? (inch ? 4 : 3));
 }
 
+/** En-têtes des colonnes, comme sur la capture du manuel p. 4-1. */
 const COL_TITLES: Record<LibCol, string> = {
   loc: 'Tool Loc',
-  orient: 'Orient',
-  type: 'Type',
+  orient: 'Tool Orient',
+  type: 'Tool Type',
+  appr: 'Approach',
   x: 'X Offset',
   z: 'Z Offset',
-  r: 'Nose R',
-  vec: 'Vec',
+  r: 'Nose Radius',
+  vec: 'Nose Vector',
+  spin: 'Spin Dir',
+  max: 'Max Spin',
+  cool: 'Coolant',
   desc: 'Description',
 };
+
+/**
+ * Schéma d'aide des Nose Vectors, en haut à droite de l'écran réel (manuel p. 4-2, 4-6 et 4-7) :
+ * les 8 directions de la p. 11-9 autour d'un point, les vecteurs suggérés en vert, le vecteur choisi
+ * entouré s'il est suggéré, barré sinon.
+ */
+function NoseVectorHelp({ orient, type, value }: { orient: Parameters<typeof suggestedVectors>[0]; type: string; value: number }) {
+  const sug = suggestedVectors(orient, type);
+  // Direction de chaque vecteur dans le repère Z vers la droite, X+ vers le haut (manuel p. 11-9).
+  const dir: Record<number, [number, number]> = { 1: [1, 1], 2: [-1, 1], 3: [-1, -1], 4: [1, -1], 5: [1, 0], 6: [0, 1], 7: [-1, 0], 8: [0, -1] };
+  const c = { x: 70, y: 52 };
+  return (
+    <svg className="nv-help" viewBox="0 0 150 104" role="img" aria-label={`Nose vectors suggérés : ${sug.join(', ')}`}>
+      <line x1={10} y1={96} x2={140} y2={96} className="nv-axis" />
+      <line x1={10} y1={96} x2={10} y2={6} className="nv-axis" />
+      <text x={128} y={90} className="nv-lbl">Z+</text>
+      <text x={14} y={14} className="nv-lbl">X+</text>
+      <circle cx={c.x} cy={c.y} r={2} className="nv-dot" />
+      {Object.entries(dir).map(([k, [dz, dx]]) => {
+        const n = Number(k);
+        const on = sug.includes(n);
+        const len = dz && dx ? 26 : 32;
+        const ex = c.x + (dz * len) / Math.hypot(dz, dx);
+        const ey = c.y - (dx * len) / Math.hypot(dz, dx);
+        const tx = c.x + (dz * (len + 11)) / Math.hypot(dz, dx);
+        const ty = c.y - (dx * (len + 11)) / Math.hypot(dz, dx) + 4;
+        return (
+          <g key={n} className={on ? 'nv-on' : 'nv-off'}>
+            {on && <line x1={c.x} y1={c.y} x2={ex} y2={ey} />}
+            <text x={tx} y={ty} textAnchor="middle">{n}</text>
+            {value === n && (on ? <circle cx={tx} cy={ty - 4} r={7} className="nv-pick" /> : <line x1={tx - 7} y1={ty + 2} x2={tx + 7} y2={ty - 10} className="nv-cross" />)}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** Colonnes qui se changent par la barre d'espace ou un second toucher (choix dans une liste). */
+const CYCLE_COLS: LibCol[] = ['orient', 'type', 'appr', 'spin', 'cool'];
 
 /** Garde le focus sur le champ de saisie (clavier PC) sans ouvrir le clavier virtuel au chargement. */
 function useAutoFocus(ref: React.RefObject<HTMLInputElement | null>, deps: unknown[]) {
@@ -53,13 +99,20 @@ export function ToolLibraryView({ m }: { m: Machine }) {
   if (!lib) return null;
   const wear = lib.mode === 'wear';
   const cols = wear ? S.WEAR_COLS : S.GEOMETRY_COLS;
+  const curRow = lib.draft.rows[lib.row];
+  // Comparateur simulé pour centrer un foret (X Diam = 0, manuel p. 4-12) : écart de la pointe à l'axe.
+  const indicator = !wear && lib.draft.xDiam === 0 ? m.tipPos().x / 2 : null;
 
   const cell = (rowIdx: number, col: LibCol) => {
     const r = lib.draft.rows[rowIdx];
     switch (col) {
-      case 'loc': return String(r.loc).padStart(2, '0');
+      case 'loc': return 'T' + String(r.loc).padStart(2, '0');
       case 'orient': return r.orient;
       case 'type': return r.type;
+      case 'appr': return S.approachLabel(m);
+      case 'spin': return r.spinDir;
+      case 'max': return String(r.maxSpin);
+      case 'cool': return r.coolant;
       case 'x': return fmtLen(m, wear ? r.xWear : r.xOffset);
       case 'z': return fmtLen(m, wear ? r.zWear : r.zOffset);
       case 'r': return fmtLen(m, r.noseRadius);
@@ -70,7 +123,7 @@ export function ToolLibraryView({ m }: { m: Machine }) {
 
   const tap = (rowIdx: number, col: LibCol) => {
     // Toucher une case Orient/Type déjà sélectionnée passe au choix suivant.
-    if (rowIdx === lib.row && col === lib.col && (col === 'orient' || col === 'type')) S.libCycle(m);
+    if (rowIdx === lib.row && col === lib.col && CYCLE_COLS.includes(col)) S.libCycle(m);
     else S.libSelect(m, rowIdx, col);
   };
 
@@ -80,7 +133,7 @@ export function ToolLibraryView({ m }: { m: Machine }) {
     else if (e.key === 'ArrowDown') S.libMove(m, 1, 0);
     else if (e.key === 'ArrowLeft' && !lib.input) S.libMove(m, 0, -1);
     else if (e.key === 'ArrowRight' && !lib.input) S.libMove(m, 0, 1);
-    else if (e.key === ' ' && (lib.col === 'orient' || lib.col === 'type')) S.libCycle(m);
+    else if (e.key === ' ' && CYCLE_COLS.includes(lib.col)) S.libCycle(m);
     else return;
     e.preventDefault();
   };
@@ -88,27 +141,44 @@ export function ToolLibraryView({ m }: { m: Machine }) {
   const prompt =
     lib.sub === 'xdiam'
       ? 'Establish the X Diameter :'
+      : lib.sub === 'zref'
+        ? 'Establish the Z Reference (machine) :'
       : lib.sub === 'measure'
         ? 'F5 Measure X / F6 Measure Z (position actuelle de l\'outil)'
         : `${COL_TITLES[lib.col]} T${String(lib.row + 1).padStart(2, '0')} :`;
 
   return (
     <div className="setup-win">
-      <div className="hb-title">
-        {wear ? 'Tool Wear Adjustment' : 'Tool Geometry Offset Library'}
-        <span className="dim"> · Entry Mode : {lib.incremental ? 'Incremental' : 'Absolute'}</span>
-        {!wear && (
-          <span className="dim">
-            {' '}· X Diam : {fmtLen(m, lib.draft.xDiam)} · Z Ref : {lib.draft.zRef === null ? '—' : fmtLen(m, lib.draft.zRef - m.settings.zMax)}
-          </span>
-        )}
-        {lib.dirty && <span className="alert"> · non enregistré</span>}
+      <div className="lib-head">
+        <div>
+          <div className="hb-title">
+            {wear ? 'Tool Wear Adjustment' : 'Tool Library'}
+            {lib.dirty && <span className="alert"> · non enregistré</span>}
+          </div>
+          <div className="lib-foot small">
+            {!wear && (
+              <span>
+                X Diam: {fmtLen(m, lib.draft.xDiam)} · Z Ref: {lib.draft.zRef === null ? '—' : fmtLen(m, lib.draft.zRef - m.settings.zMax)}
+              </span>
+            )}
+            <span>Entry mode: {lib.incremental ? 'incremental' : 'absolute'}</span>
+            {indicator !== null && (
+              <span className={Math.abs(indicator) < 0.0005 ? 'v' : 'alert'}>
+                Comparateur : écart à l'axe {fmtLen(m, indicator)} (0 = outil centré, puis F2 ► F5)
+              </span>
+            )}
+            {!wear && (lib.col === 'spin' || lib.col === 'max' || lib.col === 'cool') && (
+              <span className="dim">Spin Dir, Max Spin et Coolant servent aux programmes Intercon (phase 5) ; sans effet sur un programme G-code. [manuel p. 4-2]</span>
+            )}
+          </div>
+        </div>
+        {!wear && <NoseVectorHelp orient={curRow.orient} type={curRow.type} value={curRow.noseVector} />}
       </div>
       <div className="tbl-wrap" ref={table}>
-        <table className="tool-table">
+        <table className={`tool-table${wear ? '' : ' geometry'}`}>
           <thead>
             <tr>
-              <th>{wear ? 'Tool' : 'Offset #'}</th>
+              <th>{wear ? 'Tool' : 'Off. #'}</th>
               {cols.map((c) => <th key={c}>{wear ? (c === 'x' ? 'X' : 'Z') : COL_TITLES[c]}</th>)}
               {wear && <th>Description</th>}
             </tr>

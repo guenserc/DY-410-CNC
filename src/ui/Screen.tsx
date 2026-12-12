@@ -29,7 +29,8 @@ export function functionKeys(m: Machine): (FKey | null)[] {
     // Menu Setup, manuel p. 3-1.
     return [
       { label: 'Part', action: () => S.openPartZero(m) },
-      { label: 'Tool', action: () => S.openToolLibrary(m, 'geometry', 'setup') },
+      // « F1-Setup ► F2-Tool Offset » (manuel p. 4-1 et 4-6 ; la p. 3-1 l'appelle « F2 – Tool »).
+      { label: 'Tool Offset', action: () => S.openToolLibrary(m, 'geometry', 'setup') },
       { label: 'Config', action: () => m.msg('F3 Config : les réglages du simulateur sont dans le bouton « Réglages » en haut. [manuel chap. 14]', 'help') },
       { label: 'Feed', action: later(m, 'F4 Feed (Power Feed)', 'une phase après le MVP ; en attendant, F3 MDI fait les mêmes mouvements', 'chap. 6, « Power Feed »') },
       null, null, null, null, null, null,
@@ -159,7 +160,9 @@ function jobKeys(m: Machine): (FKey | null)[] | null {
 function toolKeys(m: Machine): (FKey | null)[] {
   const lib = m.state.lib!;
   const steps = S.nudgeSteps(m);
-  const nudge = steps.map((v) => ({ label: (v > 0 ? '+' : '−') + String(Math.abs(v)).replace(/^0/, ''), action: () => S.libNudge(m, v) }));
+  // F5 à F8 n'apparaissent que sur les colonnes X Offset, Z Offset et Nose Radius (manuel p. 4-3).
+  const nudgeOn = lib.mode === 'wear' || S.isNudgeCol(lib.col);
+  const nudge = steps.map((v) => (nudgeOn ? { label: (v > 0 ? '+' : '−') + String(Math.abs(v)).replace(/^0/, ''), action: () => S.libNudge(m, v) } : null));
   if (lib.mode === 'wear') {
     return [
       { label: 'Clear All', action: () => S.wearClearAll(m) },
@@ -174,16 +177,18 @@ function toolKeys(m: Machine): (FKey | null)[] {
   if (lib.sub === 'measure') {
     return [
       null, null, null, null,
-      { label: 'Measure X', action: () => S.libMeasure(m, 'X') },
-      { label: 'Measure Z', action: () => S.libMeasure(m, 'Z') },
+      { label: 'Measure Offset X', action: () => S.libMeasure(m, 'X') },
+      { label: 'Measure Offset Z', action: () => S.libMeasure(m, 'Z') },
       null, null, null, null,
     ];
   }
-  if (lib.sub === 'xdiam') {
-    return [null, null, null, null, null, null, null, null, null, { label: 'Accept', action: () => S.setXDiam(m) }];
+  if (lib.sub === 'xdiam' || lib.sub === 'zref') {
+    // « press F10 - Save to accept » (manuel p. 4-8, étape 4 ; p. 4-13, étape 3).
+    return [null, null, null, null, null, null, null, null, null, { label: 'Save', action: () => S.libSave(m) }];
   }
   return [
-    { label: lib.col === 'z' ? 'Z Ref' : 'X Diam', action: () => S.libF1(m) },
+    // F1 n'apparaît que dans les colonnes X Offset (X Diam) et Z Offset (Z Ref), manuel p. 4-2.
+    lib.col === 'x' || lib.col === 'z' ? { label: lib.col === 'z' ? 'Z Ref' : 'X Diam', action: () => S.libF1(m) } : null,
     { label: 'Measure', action: () => m.update({ lib: { ...lib, sub: 'measure' } }) },
     { label: 'ATC', action: () => S.libAtc(m) },
     { label: 'Abs/Inc', action: () => S.libToggleAbsInc(m) },

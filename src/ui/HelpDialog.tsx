@@ -74,8 +74,8 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <span className="src">[manuel p. 4-8, étape 2 ; mesure au toucher = choix du simulateur]</span>
           </li>
           <li>
-            <b>Correcteur X</b> : F1 Setup ► F2 Tool, curseur sur <b>X Offset</b> de l'outil, <b>F1 X Diam</b>, tapez le diamètre,
-            Entrée ; puis <b>F2 Measure ► F5</b>. <span className="src">[manuel p. 4-8 et 4-9, étapes 3 à 5]</span>
+            <b>Correcteur X</b> : F1 Setup ► F2 Tool Offset, curseur sur <b>X Offset</b> de l'outil, <b>F1 X Diam</b>, tapez le diamètre,
+            <b>F10 Save</b> ; puis <b>F2 Measure ► F5</b>. <span className="src">[manuel p. 4-8 et 4-9, étapes 3 à 5]</span>
           </li>
           <li>
             <b>Correcteur Z</b> : l'outil contre la face, curseur sur <b>Z Offset</b>, <b>F1 Z Ref</b>, <b>F10 Save</b>, puis
@@ -85,6 +85,10 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <b>Outils suivants</b> : F3 ATC, amenez la pointe au même diamètre (jog incrémental x10 puis x1, comme avec la feuille de
             papier) et F2 ► F5 ; contre la même face et F2 ► F6. <b>F10 Save</b> à la fin.
             <span className="src">[manuel p. 4-9, étape 6 ; p. 4-14, étape 5]</span>
+          </li>
+          <li>
+            <b>Foret et taraud</b> : F1 X Diam = <b>0</b>, puis centrez l'outil jusqu'à ce que le comparateur affiché en haut de la table
+            indique 0, et F2 ► F5. <span className="src">[manuel p. 4-12]</span>
           </li>
           <li>
             <b>Origine pièce Z</b> : outil contre la face, F1 Setup ► <b>F1 Part</b>, Position <b>0</b>, Tool Number = correcteur de

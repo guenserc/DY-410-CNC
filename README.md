@@ -34,7 +34,8 @@ Adresse prévue : <https://guenserc.github.io/DY-410-CNC/>
 
 | Fonction | Source |
 |---|---|
-| Table d'outils (F1 Setup ► F2 Tool) : Tool Loc, Orient, Type, X/Z Offset, Nose R, Vector, Description, Abs/Inc, F5-F8, F10 Save | manuel p. 4-1 à 4-3 |
+| Table d'outils (F1 Setup ► F2 Tool Offset) : Tool Loc, Tool Orient, Tool Type, Approach, X/Z Offset, Nose Radius, Nose Vector, Spin Dir, Max Spin, Coolant, Description ; 20 correcteurs ; schéma d'aide des Nose Vectors ; X Diam / Z Ref / Entry mode ; F1 et F5-F8 selon la colonne ; F10 Save | manuel p. 4-1 à 4-3, 4-6, 4-7 (relu en détail en phase 3) |
+| Foret, foret à centrer, taraud : X Diam = 0 et comparateur simulé pour centrer l'outil | manuel p. 4-12 |
 | Réglage par affleurement : F1 X Diam + F2 ► F5 (X), F1 Z Ref + F2 ► F6 (Z), F3 ATC | manuel p. 4-8, 4-9, 4-13, 4-14 |
 | Usure des outils (F9 Tool Wear, Clear All) | manuel p. 4-4 et 4-5 |
 | Origine pièce (F1 Setup ► F1 Part) : Position, Tool Number, F8 Set X, Set All WCS, F6/F7 G54-G59, F9 tableau des repères | manuel p. 5-1 à 5-8 |

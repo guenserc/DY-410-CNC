@@ -129,7 +129,8 @@ describe('réglage des outils et de la pièce (chap. 4 et 5)', () => {
     // Z : outil 1 contre la face (Z = 90), F1 Z Ref puis mesure (p. 4-13 et 4-14).
     m.state = { ...m.state, pos: { x: 60, z: 90 } };
     S.libSelect(m, 0, 'z');
-    S.libF1(m);
+    S.libF1(m); // fenêtre « Establish the Z Reference » avec la position actuelle
+    S.libSave(m); // F10 Save pour l'accepter (p. 4-13, étape 3)
     S.libMeasure(m, 'Z');
     expect(m.state.lib!.draft.rows[0].zOffset).toBeCloseTo(0, 3);
 
@@ -184,5 +185,47 @@ describe('réglage des outils et de la pièce (chap. 4 et 5)', () => {
     m.state = { ...m.state, pos: { x: 44, z: 92 } };
     m.selectTool(5, 5); // foret : pointe 128 mm plus près de l'axe → dans la pièce
     expect(m.state.crash).toBe(true);
+  });
+});
+
+describe('relecture du chapitre 4', () => {
+  it('X Diam = 0 accepté pour un foret (p. 4-12), incrémental ajouté (p. 4-2)', () => {
+    const m = homed();
+    S.openToolLibrary(m, 'geometry', 'setup');
+    S.libSelect(m, 4, 'x');
+    S.libF1(m);
+    S.libSetInput(m, '0');
+    S.libEnter(m);
+    expect(m.state.lib!.draft.xDiam).toBe(0);
+    S.libToggleAbsInc(m);
+    S.libF1(m);
+    S.libSetInput(m, '20');
+    S.libEnter(m);
+    expect(m.state.lib!.draft.xDiam).toBe(20);
+  });
+
+  it('colonnes Spin Dir et Coolant se changent par la liste, Max Spin par un nombre (p. 4-2)', () => {
+    const m = homed();
+    S.openToolLibrary(m, 'geometry', 'setup');
+    S.libSelect(m, 0, 'spin');
+    S.libCycle(m);
+    expect(m.state.lib!.draft.rows[0].spinDir).toBe('CCW');
+    S.libSelect(m, 0, 'cool');
+    S.libCycle(m);
+    expect(m.state.lib!.draft.rows[0].coolant).toBe('Mist');
+    S.libSelect(m, 0, 'max');
+    S.libSetInput(m, '2500');
+    S.libEnter(m);
+    expect(m.state.lib!.draft.rows[0].maxSpin).toBe(2500);
+  });
+
+  it('20 correcteurs : un même outil peut en avoir plusieurs (p. 4-1, « Tool Loc »)', () => {
+    const m = homed();
+    expect(m.state.library.rows.length).toBe(20);
+    S.mdiSetInput(m, 'T0112');
+    m.setScreen('mdi');
+    m.cycleStart();
+    run(m, 1);
+    expect(m.state.offsetNum).toBe(12);
   });
 });
