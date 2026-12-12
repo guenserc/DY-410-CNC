@@ -1,7 +1,7 @@
 # Simulateur de tour CNC DY 410
 
 Simulateur **pédagogique** de la commande du tour DY 410 CNC d'un fablab : pupitre opérateur reproduit touche par touche,
-écran de commande, prise d'origine, jog, manivelle, broche et arrosage. Il sert à découvrir les menus et les boutons
+écran de commande, prise d'origine, jog, manivelle, broche et arrosage, réglage des outils et de l'origine pièce, MDI. Il sert à découvrir les menus et les boutons
 avant de passer sur la vraie machine.
 
 > Simulateur pédagogique indépendant, non affilié au fabricant de la commande ni à celui de la machine.
@@ -30,7 +30,26 @@ Adresse prévue : <https://guenserc.github.io/DY-410-CNC/>
 | Gammes de broche L 25-380, M 75-1100, H 200-3000 tr/min | plaque de la machine (photo) |
 | Vue de dessus du tour, contact outil/pièce et collision mandrin signalés | choix du simulateur |
 
-Les menus F2 à F9 affichent dans quelle phase ils arrivent (chargement de programmes, MDI, graphique…).
+## Ce qu'ajoute la phase 2 : réglages et vue 2D
+
+| Fonction | Source |
+|---|---|
+| Table d'outils (F1 Setup ► F2 Tool) : Tool Loc, Orient, Type, X/Z Offset, Nose R, Vector, Description, Abs/Inc, F5-F8, F10 Save | manuel p. 4-1 à 4-3 |
+| Réglage par affleurement : F1 X Diam + F2 ► F5 (X), F1 Z Ref + F2 ► F6 (Z), F3 ATC | manuel p. 4-8, 4-9, 4-13, 4-14 |
+| Usure des outils (F9 Tool Wear, Clear All) | manuel p. 4-4 et 4-5 |
+| Origine pièce (F1 Setup ► F1 Part) : Position, Tool Number, F8 Set X, Set All WCS, F6/F7 G54-G59, F9 tableau des repères | manuel p. 5-1 à 5-8 |
+| MDI (F3, Alt+M) : une ligne puis CYCLE START | manuel p. 3-2 |
+| G-code de niveau 1 : G00-G03, G04, G20/G21, G28, G40, G50, G53, G54-G59, G96-G99, M00-M09, M30, T, S, F, U/W, R, I/K | manuel chap. 10 à 12 |
+| Messages d'erreur numérotés (501-506, 511, 903, 905-907) | manuel chap. 15 |
+| Brut usiné en profil, pied à coulisse au toucher, tracé rapide/travail, zoom pièce, brut neuf | plan du simulateur |
+| Chocs signalés : outil broche arrêtée, rapide dans la matière, porte-outil, changement d'outil près de la pièce | sécurités pédagogiques du simulateur |
+| Table d'outils pré-réglée ou vierge (Réglages) | choix du simulateur |
+
+Hypothèses de la phase 2, à vérifier sur la vraie machine : tourelle motorisée à 8 postes, jeu d'outils
+(ébauche, finition, gorge 3 mm, filetage, foret Ø10, barre à aléser), ordre des actions dans une ligne
+(T, S, M3/M8, mouvement, M5/M9, G4).
+
+Les menus F2 Load Job, F4 Run, F6 Edit et F8 Graph arrivent en phase 3 ; les cycles (G70-G76, G90, G92, G94, G83-G85) en phase 4.
 
 ## Réglages
 
@@ -51,9 +70,13 @@ npm run build    # version statique dans dist/
 
 Organisation du code :
 
-- `src/machine/` : le cœur, sans affichage. `settings.ts` (réglages), `machine.ts` (états et comportements), `machine.test.ts`.
-- `src/ui/` : `Panel.tsx` (pupitre), `Screen.tsx` (écran de commande), `View2D.tsx` (vue du tour), `Mpg.tsx`, `Knob.tsx`,
-  `MachineSide.tsx` (gammes et porte), `useKeyboard.ts` (raccourcis), dialogues d'aide et de réglages.
+- `src/machine/` : le cœur, sans affichage. `settings.ts` (réglages), `machine.ts` (états, mouvements, coupe),
+  `tools.ts` (outils réels et table des correcteurs), `stock.ts` (brut et enlèvement de matière), `setup.ts`
+  (sauvegarde des réglages), `screens.ts` (logique des écrans Tool, Tool Wear, Part Zero, MDI), tests `*.test.ts`.
+- `src/gcode/` : `parser.ts` (lecture d'une ligne) et `interpreter.ts` (codes G/M → actions de la machine), avec tests.
+- `src/ui/` : `Panel.tsx` (pupitre), `Screen.tsx` (écran de commande), `SetupScreens.tsx` (fenêtres de réglage),
+  `View2D.tsx` (vue du tour), `Mpg.tsx`, `Knob.tsx`, `MachineSide.tsx` (gammes et porte), `useKeyboard.ts` (raccourcis),
+  dialogues d'aide et de réglages.
 
 Les commentaires et messages citent la page du manuel d'où vient chaque comportement ; ce qui n'en vient pas est marqué
 « choix du simulateur ».

@@ -7,6 +7,8 @@
 import type { Machine } from '../machine/machine';
 import { MM_PER_IN } from '../machine/settings';
 import { useMachine } from './useMachine';
+import * as S from '../machine/screens';
+import { MdiView, PartZeroView, ToolLibraryView } from './SetupScreens';
 
 interface FKey {
   label: string;
@@ -22,14 +24,29 @@ function later(m: Machine, name: string, phase: string, page: string) {
 export function functionKeys(m: Machine): (FKey | null)[] {
   const s = m.state;
   if (s.screen === 'setup') {
+    // Menu Setup, manuel p. 3-1.
     return [
-      { label: 'Part', action: later(m, 'F1 Part (origine pièce)', 'phase 2', 'chap. 5') },
-      { label: 'Tool', action: later(m, 'F2 Tool (correcteurs d\'outils)', 'phase 2', 'chap. 4') },
+      { label: 'Part', action: () => S.openPartZero(m) },
+      { label: 'Tool', action: () => S.openToolLibrary(m, 'geometry', 'setup') },
       { label: 'Config', action: () => m.msg('F3 Config : les réglages du simulateur sont dans le bouton « Réglages » en haut. [manuel chap. 14]', 'help') },
       { label: 'Feed', action: later(m, 'F4 Feed', 'phase 3', 'chap. 6') },
       null, null, null, null, null, null,
     ];
   }
+  if (s.screen === 'tools' && s.lib) return toolKeys(m);
+  if (s.screen === 'partZero') {
+    // Menu Part Zero, manuel p. 5-2.
+    if (s.pz.table) return [null, null, null, null, null, null, null, null, null, null];
+    return [
+      null, null, null, null, null,
+      { label: 'Prev WCS', action: () => m.selectWcs(s.activeWcs - 1) },
+      { label: 'Next WCS', action: () => m.selectWcs(s.activeWcs + 1) },
+      { label: s.pz.axis === 'Z' ? 'Set X' : 'Set Z', action: () => S.pzToggleAxis(m) },
+      { label: 'WCS', action: () => S.pzToggleTable(m) },
+      { label: 'Set', action: () => S.pzSet(m) },
+    ];
+  }
+  if (s.screen === 'mdi') return [null, null, null, null, null, null, null, null, null, null];
   if (s.screen === 'shutdown') {
     return [
       { label: 'Park', action: () => { m.setScreen('main'); m.toolCheck(); } },
@@ -39,17 +56,56 @@ export function functionKeys(m: Machine): (FKey | null)[] {
       null,
     ];
   }
+  // Écran principal, manuel p. 3-1 à 3-4.
   return [
     { label: 'Setup', action: () => m.setScreen('setup') },
     { label: 'Load Job', action: later(m, 'F2 Load Job', 'phase 3', 'p. 3-2') },
-    { label: 'MDI', action: later(m, 'F3 MDI', 'phase 2', 'p. 3-2') },
+    { label: 'MDI', action: () => S.openMdi(m) },
     { label: 'Run', action: later(m, 'F4 Run', 'phase 3', 'p. 3-3 et chap. 6') },
     { label: 'CAM', action: later(m, 'F5 CAM (Intercon)', 'phase 5', 'p. 3-3 et chap. 8') },
     { label: 'Edit', action: later(m, 'F6 Edit', 'phase 3', 'p. 3-3') },
     { label: 'Utility', action: later(m, 'F7 Utility', 'une phase après le MVP', 'chap. 7') },
     { label: 'Graph', action: later(m, 'F8 Graph', 'phase 3', 'p. 3-4') },
-    { label: 'Tool Wear', action: later(m, 'F9 Tool Wear', 'phase 2', 'p. 4-4') },
+    { label: 'Tool Wear', action: () => S.openToolLibrary(m, 'wear', 'main') },
     { label: 'Shutdown', action: () => m.setScreen('shutdown') },
+  ];
+}
+
+/** Touches de la table d'outils (p. 4-2 et 4-3) et de l'écran d'usure (p. 4-4 et 4-5). */
+function toolKeys(m: Machine): (FKey | null)[] {
+  const lib = m.state.lib!;
+  const steps = S.nudgeSteps(m);
+  const nudge = steps.map((v) => ({ label: (v > 0 ? '+' : '−') + String(Math.abs(v)).replace(/^0/, ''), action: () => S.libNudge(m, v) }));
+  if (lib.mode === 'wear') {
+    return [
+      { label: 'Clear All', action: () => S.wearClearAll(m) },
+      { label: 'Tool Offset', action: () => S.switchLibMode(m) },
+      { label: 'ATC', action: () => S.libAtc(m) },
+      { label: 'Abs/Inc', action: () => S.libToggleAbsInc(m) },
+      ...nudge,
+      null,
+      { label: 'Save', action: () => S.libSave(m) },
+    ];
+  }
+  if (lib.sub === 'measure') {
+    return [
+      null, null, null, null,
+      { label: 'Measure X', action: () => S.libMeasure(m, 'X') },
+      { label: 'Measure Z', action: () => S.libMeasure(m, 'Z') },
+      null, null, null, null,
+    ];
+  }
+  if (lib.sub === 'xdiam') {
+    return [null, null, null, null, null, null, null, null, null, { label: 'Accept', action: () => S.setXDiam(m) }];
+  }
+  return [
+    { label: lib.col === 'z' ? 'Z Ref' : 'X Diam', action: () => S.libF1(m) },
+    { label: 'Measure', action: () => m.update({ lib: { ...lib, sub: 'measure' } }) },
+    { label: 'ATC', action: () => S.libAtc(m) },
+    { label: 'Abs/Inc', action: () => S.libToggleAbsInc(m) },
+    ...nudge,
+    { label: 'Tool Wear', action: () => S.switchLibMode(m) },
+    { label: 'Save', action: () => S.libSave(m) },
   ];
 }
 
@@ -87,11 +143,14 @@ export function Screen({ m }: { m: Machine }) {
   const lastMsgs = s.messages.slice(-6);
 
   return (
-    <div className="screen" onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className={`screen${s.screen === 'tools' || s.screen === 'partZero' || s.screen === 'mdi' ? ' compact' : ''}`}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <div className="scr-top">
         <div className="dro">
           <div className="dro-title">
-            {posTitle} ( {units === 'mm' ? 'MM' : 'Inches'} ){s.droMachine && s.homed ? '' : s.homed ? '  WCS #1 G54' : ''}
+            {posTitle} ( {units === 'mm' ? 'MM' : 'Inches'} ){s.droMachine && s.homed ? '' : s.homed ? `  WCS #${s.activeWcs + 1} G${54 + s.activeWcs}` : ''}
           </div>
           {(['X', 'Z'] as const).map((ax) => (
             <div className="dro-row" key={ax}>
@@ -111,14 +170,21 @@ export function Screen({ m }: { m: Machine }) {
           )}
         </div>
         <div className="status">
-          <div>Job Name : <span className="v">(none)</span></div>
-          <div>Tool : <span className="v">{s.tool}</span></div>
+          <div>Job Name : <span className="v">{s.screen === 'mdi' ? 'MDI' : '(none)'}</span></div>
+          <div>
+            Tool : <span className="v">{m.toolLabel()}</span>{' '}
+            <span className="dim">{m.activeTool()?.description ?? '(empty)'}</span>
+          </div>
           <div>Feedrate : <span className="v">{s.feedOverride}%</span></div>
           <div>
             Spindle : <span className="v">{rpm}</span> <span className="v">{s.spindle.auto ? 'A' : 'M'}</span>{' '}
             <span className="dim">{s.spindle.dir.toUpperCase()} · Range {s.spindle.range}</span>
           </div>
           <div>Feed Hold : <span className={s.feedHold ? 'v alert' : 'v'}>{s.feedHold ? 'On' : 'Off'}</span></div>
+          <div className="dim" title="Codes modaux actifs (manuel p. 11-1)">
+            G{s.modal.motion} {s.modal.units === 'in' ? 'G20' : 'G21'} G{54 + s.activeWcs} {s.modal.css ? 'G96' : 'G97'}{' '}
+            {s.modal.perRev ? 'G99' : 'G98'} S{s.spindle.commandedS} F{s.modal.f}
+          </div>
           <div className="dim">
             Jog : {s.jog.incremental ? 'Incr' : 'Cont'} x{s.jog.mult} {s.jog.fast ? 'Fast' : 'Slow'}
             {s.jog.mpg ? ' MPG' : ''}
@@ -162,7 +228,10 @@ export function Screen({ m }: { m: Machine }) {
             <div className="dim">F1 Park : retour en position de parcage. F2 Power off : éteint la commande. [manuel p. 3-4]</div>
           </div>
         )}
-        {!s.popup && s.screen === 'main' && s.jog.keyboardPanel && (
+        {!s.popup && s.screen === 'tools' && <ToolLibraryView m={m} />}
+        {!s.popup && s.screen === 'partZero' && <PartZeroView m={m} />}
+        {!s.popup && s.screen === 'mdi' && <MdiView m={m} />}
+        {!s.popup && (s.screen === 'main' || s.screen === 'mdi') && s.jog.keyboardPanel && (
           <div className="kb-panel">
             <div className="hb-title">Keyboard jog panel (Alt+J)</div>
             <div>↑ X+ &nbsp; ↓ X− &nbsp; ← Z− &nbsp; → Z+ &nbsp; Ins/Suppr : incrément</div>
