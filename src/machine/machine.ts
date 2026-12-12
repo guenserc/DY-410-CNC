@@ -14,11 +14,16 @@ import { cut, holderHits, newStock, Stock } from './stock';
 import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
 import { Action, Context, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
 import { GcodeError } from '../gcode/parser';
+import { findProgram } from './programs';
+import { dryRun, formatDuration, LineError, prepareLine, searchLine as searchLineOf } from '../gcode/dryrun';
 
 export type Axis = 'X' | 'Z';
 export type Dir = 1 | -1;
-/** Écrans de la commande. 'tools' = table d'outils (géométrie ou usure), 'partZero' = origine pièce. */
-export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi';
+/**
+ * Écrans de la commande. 'tools' = table d'outils (géométrie ou usure), 'partZero' = origine pièce,
+ * 'load' = F2 Load Job, 'edit' = F6 Edit, 'graph' = F8 Graph, 'run' = F4 Run (phase 3).
+ */
+export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi' | 'load' | 'edit' | 'graph' | 'run';
 export type MsgKind = 'info' | 'warn' | 'error' | 'help';
 
 export interface Message {
@@ -93,6 +98,45 @@ export interface PartZeroEdit {
   table: boolean;
 }
 
+/**
+ * Programme chargé (« job ») et son exécution (manuel p. 2-2 « Cycle Start », chap. 6 « Running a Job »).
+ *
+ * Déroulement : CYCLE START une première fois = la commande vérifie tout le programme (status 'armed') ;
+ * CYCLE START une seconde fois = exécution (status 'running'). Les lignes sont interprétées une par une,
+ * au fur et à mesure, quand la file de mouvements est vide.
+ */
+export interface JobState {
+  /** Nom du fichier chargé (F2 Load Job), null = aucun programme. */
+  name: string | null;
+  lines: string[];
+  /** idle = à l'arrêt ; armed = vérifié, attend CYCLE START ; running = en cours. */
+  status: 'idle' | 'armed' | 'running';
+  /** Prochaine ligne à interpréter (index 0 = première ligne). */
+  next: number;
+  /** Ligne en cours d'exécution, pour l'affichage (-1 = aucune). */
+  current: number;
+  /** Bloc à bloc : une ligne a été exécutée depuis le dernier CYCLE START. */
+  stepped: boolean;
+  /** Bloc à bloc : attend CYCLE START pour la ligne suivante. */
+  blockWait: boolean;
+  /** Ligne où le job a été interrompu (CYCLE CANCEL, TOOL CHECK, arrêt d'urgence), pour F1 Resume Job. */
+  resumeLine: number | null;
+  /** F4 /Skips : lignes commençant par « / » ignorées (manuel chap. 6, Run menu). */
+  skips: boolean;
+  /** F6 Optional Stops : M01 arrête le programme comme M00 (défaut : non, manuel p. 12-3). */
+  optionalStops: boolean;
+  /** F9 Rapid Override : le bouton d'avance agit aussi sur les rapides G0 (manuel chap. 6, F9). */
+  rapidOverride: boolean;
+  /** Search : refaire le dernier changement d'outil avant de repartir (F1 Tool Change, manuel chap. 6). */
+  doLastToolChange: boolean;
+  /** Sous-écran du menu Run : reprise (F1) ou recherche (F2). */
+  sub: null | 'resume' | 'search';
+  /** Texte tapé dans « Search line ». */
+  searchInput: string;
+  /** Dernière erreur de programme trouvée (affichée dans l'éditeur et le graphique). */
+  error: { line: number; text: string } | null;
+}
+
 export interface MdiState {
   input: string;
   history: { text: string; ok: boolean }[];
@@ -160,6 +204,7 @@ export interface MachineState {
   lib: LibEdit | null;
   pz: PartZeroEdit;
   mdi: MdiState;
+  job: JobState;
   messages: Message[];
   prompt: string;
   /** Fenêtre d'information temporaire (Alt+V, etc.). */
@@ -175,6 +220,16 @@ const MAX_CUT_RATE = 1000;
 const MAX_TRACE = 20000;
 
 let msgId = 1;
+/** Clé du dernier programme chargé, rechargé à l'ouverture suivante. */
+export const LAST_JOB_KEY = 'dy410.lastJob';
+
+/** Découpe un texte en lignes (fins de ligne Windows ou Unix). */
+export function splitLines(text: string): string[] {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  // Pas de ligne vide « fantôme » après le dernier retour à la ligne.
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
 
 export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: SetupData = defaultSetup(settings)): MachineState {
   const start: Pos = { x: Math.min(140, settings.xMaxDia - 40), z: Math.min(250, settings.zMax - 60) };
@@ -219,11 +274,38 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: Setup
     lib: null,
     pz: { axis: 'Z', position: '0', tool: String(setup.offsetNum), setAll: false, field: 'position', table: false },
     mdi: { input: '', history: [] },
+    job: emptyJob(),
     messages: [],
     prompt: 'Press CYCLE START to home machine',
     popup: null,
     crash: false,
   };
+}
+
+/** Aucun programme chargé, options du menu Run à leur valeur par défaut. */
+export function emptyJob(): JobState {
+  return {
+    name: null,
+    lines: [],
+    status: 'idle',
+    next: 0,
+    current: -1,
+    stepped: false,
+    blockWait: false,
+    resumeLine: null,
+    skips: true,
+    optionalStops: false,
+    rapidOverride: false,
+    doLastToolChange: true,
+    sub: null,
+    searchInput: '',
+    error: null,
+  };
+}
+
+/** Texte d'erreur « Line 12: 505 Invalid value on line ». */
+export function lineErrorText(e: LineError): string {
+  return `Line ${e.line + 1}: ${`${e.error.code ?? ''} ${e.error.message}`.trim()}`;
 }
 
 export type Listener = () => void;
@@ -233,13 +315,23 @@ export class Machine {
   settings: Settings;
   private listeners = new Set<Listener>();
   private version = 0;
-  /** Stockage des réglages (outils, origines). undefined en test = rien n'est écrit. */
-  private storage: Storage | undefined;
+  /** Stockage des réglages, outils, origines et programmes. undefined en test = rien n'est écrit. */
+  readonly storage: Storage | undefined;
+  /** État de l'interpréteur pendant un job (modes, outil, position de fin de la dernière ligne). */
+  private jobProg: ProgState | null = null;
 
   constructor(settings: Settings = DEFAULT_SETTINGS, storage: Storage | undefined = globalThis.localStorage) {
     this.settings = settings;
     this.storage = storage;
     this.state = initialState(settings, loadSetup(settings, storage));
+    // Dernier programme chargé, comme la commande qui garde son job courant d'une séance à l'autre.
+    try {
+      const last = storage?.getItem(LAST_JOB_KEY);
+      const prog = last ? findProgram(last, storage) : undefined;
+      if (prog) this.state = { ...this.state, job: { ...this.state.job, name: prog.name, lines: splitLines(prog.text) } };
+    } catch {
+      /* stockage indisponible */
+    }
     this.msg('Simulateur pédagogique : appuyez sur CYCLE START pour la prise d\'origine. [manuel p. 1-4, « Machine Home »]', 'help');
   }
 
@@ -296,6 +388,10 @@ export class Machine {
   // ---------- états dérivés ----------
   get busy(): boolean {
     return this.state.moves.some((m) => m.kind !== 'jog');
+  }
+  /** Un programme est en cours (même arrêté sur M00, feed hold ou bloc à bloc). */
+  get jobRunning(): boolean {
+    return this.state.job.status === 'running';
   }
   get isMoving(): boolean {
     return this.state.moves.length > 0 || this.state.held !== null;
@@ -415,6 +511,10 @@ export class Machine {
       this.msg('Jog impossible pendant un mouvement automatique. [manuel p. 2-1, note des touches de jog]', 'help');
       return false;
     }
+    if (this.jobRunning) {
+      this.msg('Programme en cours : CYCLE CANCEL (ou TOOL CHECK) avant de jogger. [manuel chap. 6, « Canceling a Job in Progress » ; blocage = choix du simulateur]', 'help');
+      return false;
+    }
     return true;
   }
 
@@ -488,6 +588,11 @@ export class Machine {
       return;
     }
     if (this.busy) return;
+    if (s.job.status === 'running') {
+      // Bloc à bloc : CYCLE START exécute la ligne suivante (manuel p. 2-2, « Single Block »).
+      if (s.job.blockWait) this.set({ job: { ...s.job, blockWait: false, stepped: false }, prompt: '' });
+      return;
+    }
     if (s.screen === 'home' || (s.screen === 'main' && !s.homed)) {
       this.startHoming();
       return;
@@ -496,10 +601,25 @@ export class Machine {
       this.mdiRun();
       return;
     }
-    if (s.screen === 'main') {
-      this.msg('No job loaded', 'warn');
-      this.msg('Chargement et exécution de programmes : phase 3 du simulateur. En attendant, F3 MDI exécute une ligne à la fois. [manuel p. 2-2, « Cycle Start » ; p. 3-2, « F3 – MDI »]', 'help');
+    if (s.screen === 'run' && s.job.sub) {
+      this.runSubStart();
+      return;
     }
+    if (s.screen === 'main' || s.screen === 'run') {
+      if (!s.homed) {
+        this.msg('Machine not homed', 'error');
+        return;
+      }
+      if (!s.job.name) {
+        this.msg('No job loaded', 'warn');
+        this.msg('Chargez d\'abord un programme : F2 Load Job, choisissez un fichier, F10 Accept. En attendant, F3 MDI exécute une ligne à la fois. [manuel p. 3-2]', 'help');
+        return;
+      }
+      if (s.job.status === 'armed') this.startJob(0);
+      else this.armJob();
+      return;
+    }
+    this.msg('CYCLE START lance le programme depuis l\'écran principal : revenez-y avec ESC. [manuel chap. 6, « Running a Job »]', 'help');
   }
 
   private startHoming() {
@@ -528,7 +648,8 @@ export class Machine {
 
   cycleCancel() {
     const s = this.state;
-    const wasBusy = this.busy || s.moves.length > 0;
+    const wasBusy = this.busy || s.moves.length > 0 || s.job.status === 'running';
+    if (s.job.status !== 'idle') this.abortJob(s.job.status === 'running');
     this.set({
       moves: [],
       held: null,
@@ -548,6 +669,23 @@ export class Machine {
   toolCheck() {
     const s = this.state;
     if (s.estop || s.screen === 'off') return;
+    if (s.job.status === 'running') {
+      // Pendant un job : arrêt du mouvement, broche coupée, M annulés, menu Run (manuel chap. 6, « TOOL CHECK »).
+      this.abortJob(true);
+      this.set({
+        moves: [],
+        held: null,
+        feedHold: false,
+        programStop: false,
+        spindle: { ...this.state.spindle, running: false, paused: false },
+        coolant: { ...this.state.coolant, flood: false, mist: false },
+        screen: 'run',
+        prompt: '',
+      });
+      this.msg('Tool check: job stopped', 'warn');
+      this.msg('Dégagez l\'outil si besoin (jog), puis TOOL CHECK à nouveau pour aller en position G28. Ensuite F1 Resume Job pour reprendre. [manuel p. 2-3 et chap. 6]', 'help');
+      return;
+    }
     if (!s.homed) {
       this.msg('TOOL CHECK : faites d\'abord la prise d\'origine (le point G28 est défini par rapport à l\'origine machine). [manuel p. 2-3, « Tool Check »]', 'help');
       return;
@@ -578,6 +716,7 @@ export class Machine {
       this.msg('335 Emergency Stop Released');
       return;
     }
+    if (s.job.status !== 'idle') this.abortJob(s.job.status === 'running');
     this.set({
       estop: true,
       moves: [],
@@ -698,7 +837,8 @@ export class Machine {
 
   setDoor(open: boolean) {
     this.set({ doorOpen: open });
-    if (open && this.settings.doorInterlock && this.spindleTurning()) {
+    if (open && this.settings.doorInterlock && (this.spindleTurning() || this.jobRunning)) {
+      if (this.jobRunning) this.abortJob(true);
       this.set({ spindle: { ...this.state.spindle, running: false, paused: false }, moves: [], held: null });
       this.msg('Porte ouverte : broche et mouvements arrêtés. [réglage du simulateur : comportement réel inconnu]', 'warn');
     }
@@ -818,9 +958,15 @@ export class Machine {
       case 'shift':
         this.set({ shift: a.shift });
         break;
-      case 'tool':
+      case 'tool': {
+        const changed = a.tool !== s.toolNum;
         this.selectTool(a.tool, a.offset);
+        // Tourelle manuelle (réglage) : arrêt pour changer l'outil à la main (manuel p. 2-2).
+        if (changed && this.jobRunning && this.settings.stopOnToolChange && !this.state.crash) {
+          this.set({ programStop: true, prompt: 'Press CYCLE START to continue' });
+        }
         break;
+      }
       case 'speed': {
         this.set({ spindle: { ...s.spindle, commandedS: a.s } });
         const r = this.settings.spindleRanges[s.spindle.range];
@@ -848,8 +994,11 @@ export class Machine {
         this.set({ coolant: { ...s.coolant, mist: a.what === 'mist' ? true : a.what === 'off' ? false : s.coolant.mist, flood: a.what === 'flood' ? true : a.what === 'off' ? false : s.coolant.flood } });
         break;
       case 'stop':
-        if (a.optional) {
-          this.msg('M01 : arrêt optionnel désactivé, ignoré. [manuel p. 12-3]');
+        if (a.optional && !(this.jobRunning && s.job.optionalStops)) {
+          this.msg('M01 : arrêts optionnels désactivés, ignoré (F4 Run ► F6 Optional Stops). [manuel p. 12-3]');
+        } else if (a.optional) {
+          this.set({ programStop: true, prompt: 'Press CYCLE START to continue' });
+          this.msg('M01 Optional stop');
         } else {
           this.set({ programStop: true, prompt: 'Press CYCLE START to continue' });
           this.msg('M00 Stop for operator');
@@ -857,6 +1006,7 @@ export class Machine {
         break;
       case 'end':
         this.msg('Program end (M02/M30)');
+        if (this.jobRunning) this.finishJob();
         break;
       case 'comment':
         this.msg(a.text);
@@ -903,6 +1053,208 @@ export class Machine {
     this.set({ mdi: { input: ok ? '' : text, history } });
   }
 
+  // ---------- programmes (jobs), phase 3 ----------
+
+  /**
+   * Charge un programme (F2 Load Job ► F10 Accept, manuel p. 3-2). Charger un nouveau programme
+   * rend la reprise (F1 Resume Job) impossible (manuel chap. 6, « F1 - Resume Job »).
+   */
+  loadJob(name: string, text: string) {
+    if (this.jobRunning) {
+      this.msg('Programme en cours : CYCLE CANCEL avant d\'en charger un autre.', 'warn');
+      return;
+    }
+    const old = this.state.job;
+    this.set({
+      job: { ...emptyJob(), skips: old.skips, optionalStops: old.optionalStops, rapidOverride: old.rapidOverride, name, lines: splitLines(text) },
+      prompt: this.state.homed ? 'Press CYCLE START to start job' : this.state.prompt,
+    });
+    try {
+      this.storage?.setItem(LAST_JOB_KEY, name);
+    } catch {
+      /* stockage indisponible */
+    }
+    this.msg(`Job loaded: ${name}`);
+  }
+
+  /** Le texte du programme chargé a été modifié (F6 Edit ► Save) : on recharge, sans reprise possible. */
+  reloadJobText(text: string) {
+    const j = this.state.job;
+    if (!j.name || this.jobRunning) return;
+    this.set({ job: { ...j, lines: splitLines(text), status: 'idle', resumeLine: null, error: null } });
+  }
+
+  /** État de l'interpréteur au début d'un job : modes par défaut (manuel p. 11-1), repère et outil actuels. */
+  private jobStartState(): ProgState {
+    const s = this.state;
+    return {
+      pos: this.pendingPos(),
+      modal: { ...defaultModal(this.settings.units), wcs: s.activeWcs },
+      tool: s.toolNum,
+      offset: s.offsetNum,
+      shift: { ...s.shift },
+    };
+  }
+
+  /**
+   * Vérifie tout le programme sans bouger (marche à blanc). Renvoie l'erreur éventuelle et
+   * l'affiche dans les messages, avec le numéro de ligne.
+   */
+  checkJob(): LineError | null {
+    const j = this.state.job;
+    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate });
+    if (r.error) {
+      this.set({ job: { ...this.state.job, error: { line: r.error.line, text: lineErrorText(r.error) } } });
+      this.msg(lineErrorText(r.error), 'error');
+      if (r.error.error.help) this.msg(r.error.error.help, 'help');
+      this.msg('Corrigez la ligne avec F6 Edit, ou essayez-la en F3 MDI. [manuel chap. 15]', 'help');
+      return r.error;
+    }
+    this.set({ job: { ...this.state.job, error: null } });
+    return null;
+  }
+
+  /** Premier CYCLE START : la commande traite le programme et demande un second appui (manuel p. 2-2). */
+  private armJob() {
+    if (this.checkJob()) return;
+    const j = this.state.job;
+    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate });
+    this.set({ job: { ...this.state.job, status: 'armed', sub: null }, prompt: 'Press CYCLE START to start job' });
+    this.msg(`Job ${j.name} : ${j.lines.length} lignes vérifiées, durée estimée ${formatDuration(r.seconds)}.`);
+    r.warnings.slice(0, 3).forEach((w) => this.msg(`Line ${w.line + 1}: ${w.text}`, 'warn'));
+  }
+
+  /**
+   * Lance le programme à partir d'une ligne (0 = début). Pour une reprise ou une recherche, on rejoue
+   * à blanc les lignes précédentes pour retrouver les modes, l'outil, la vitesse et l'arrosage
+   * (manuel chap. 6, « Run menu » ; restauration de la broche et de l'arrosage = choix du simulateur).
+   */
+  startJob(line: number) {
+    const s = this.state;
+    const j = s.job;
+    let prog = this.jobStartState();
+    const restore: Action[] = [];
+    if (line > 0) {
+      const r = dryRun(j.lines, this.gcodeContext(), prog, { skips: j.skips, until: line, range: s.spindle.range, rapidRate: this.settings.rapidRate });
+      if (r.error) {
+        this.msg(lineErrorText(r.error), 'error');
+        return;
+      }
+      const useLast = j.doLastToolChange;
+      prog = { ...r.state, pos: this.pendingPos(), tool: useLast ? r.state.tool : s.toolNum, offset: useLast ? r.state.offset : s.offsetNum };
+      restore.push({ type: 'modal', modal: { ...prog.modal } }, { type: 'shift', shift: { ...prog.shift } });
+      if (useLast && (prog.tool !== s.toolNum || prog.offset !== s.offsetNum)) restore.push({ type: 'tool', tool: prog.tool, offset: prog.offset });
+      if (r.snapshot.range !== s.spindle.range && this.settings.rangeSelect === 'mcode') restore.push({ type: 'range', range: r.snapshot.range });
+      if (r.snapshot.s > 0) restore.push({ type: 'speed', s: r.snapshot.s, css: prog.modal.css });
+      if (r.snapshot.spindle !== 'stop') restore.push({ type: 'spindle', dir: r.snapshot.spindle });
+      if (r.snapshot.coolant.flood) restore.push({ type: 'coolant', what: 'flood' });
+      if (r.snapshot.coolant.mist) restore.push({ type: 'coolant', what: 'mist' });
+    } else {
+      restore.push({ type: 'modal', modal: { ...prog.modal } });
+    }
+    this.jobProg = prog;
+    this.set({
+      job: { ...j, status: 'running', next: line, current: -1, stepped: false, blockWait: false, resumeLine: null, sub: null, error: null },
+      moves: [...s.moves, ...restore.map((a) => this.actionToMove(a))],
+      crash: false,
+      prompt: '',
+      screen: s.screen === 'run' ? 'main' : s.screen,
+      trace: [...s.trace, { ...this.tipPos(), k: 's' }],
+    });
+    this.msg(line > 0 ? `Job started at line ${line + 1}` : 'Job started');
+  }
+
+  /** CYCLE START dans F1 Resume Job ou F2 Search (manuel chap. 6, « Run menu »). */
+  private runSubStart() {
+    const j = this.state.job;
+    if (!j.name) {
+      this.msg('No job loaded', 'warn');
+      return;
+    }
+    if (this.checkJob()) return;
+    if (j.sub === 'resume') {
+      if (j.resumeLine === null) {
+        this.msg('Resume impossible : aucun job interrompu. [manuel chap. 6, « F1 - Resume Job »]', 'warn');
+        return;
+      }
+      this.startJob(j.resumeLine);
+      return;
+    }
+    const line = searchLineOf(j.lines, j.searchInput);
+    if (line === null) {
+      this.msg(`Search : « ${j.searchInput} » introuvable. Tapez un numéro de ligne (ex. 25), un bloc (N150) ou un outil (T3). [manuel chap. 6, « F2 - Search »]`, 'warn');
+      return;
+    }
+    this.startJob(line);
+  }
+
+  /**
+   * Interprète la ligne suivante du programme et met ses mouvements en file.
+   * Appelé par la simulation quand la file est vide. Renvoie true si quelque chose a été mis en file.
+   */
+  private feedJob(): boolean {
+    const s = this.state;
+    const j = s.job;
+    if (j.status !== 'running' || !this.jobProg) return false;
+    if (s.estop || s.crash) {
+      this.abortJob(true);
+      this.msg('338 Job Cancelled', 'warn');
+      return false;
+    }
+    if (s.feedHold || s.programStop || j.blockWait) return false;
+    if (s.singleBlock && j.stepped) {
+      this.set({ job: { ...j, blockWait: true }, prompt: 'Single block: press CYCLE START for next block' });
+      return false;
+    }
+    let i = j.next;
+    while (i < j.lines.length) {
+      const line = i++;
+      const text = prepareLine(j.lines[line], j.skips);
+      if (text === null) continue;
+      const interp = new Interpreter(this.gcodeContext(), this.jobProg);
+      let actions: Action[];
+      try {
+        actions = interp.block(text);
+      } catch (e) {
+        if (!(e instanceof GcodeError)) throw e;
+        const err = { line, error: e };
+        this.abortJob(false);
+        this.set({ job: { ...this.state.job, error: { line, text: lineErrorText(err) } } });
+        this.msg(lineErrorText(err), 'error');
+        if (e.help) this.msg(e.help, 'help');
+        return false;
+      }
+      interp.warnings.forEach((w) => this.msg(`Line ${line + 1}: ${w}`, 'warn'));
+      if (actions.length === 0) continue; // ligne vide ou commentaire interne
+      this.set({ job: { ...this.state.job, next: i, current: line, stepped: true }, moves: actions.map((a) => this.actionToMove(a)) });
+      return true;
+    }
+    // Fin du fichier sans M02/M30 : on s'arrête simplement.
+    this.finishJob();
+    return false;
+  }
+
+  /** M02/M30 ou fin du fichier : le programme repart au début au prochain CYCLE START (manuel p. 12-3 et 12-4). */
+  private finishJob() {
+    this.jobProg = null;
+    this.set({
+      job: { ...this.state.job, status: 'armed', next: 0, current: -1, stepped: false, blockWait: false, resumeLine: null },
+      prompt: 'Press CYCLE START to start job',
+    });
+    this.msg('Job finished');
+  }
+
+  /**
+   * Arrêt du job (CYCLE CANCEL, TOOL CHECK, arrêt d'urgence, choc, erreur). La ligne interrompue est
+   * gardée pour F1 Resume Job, sauf après une erreur de programme (manuel chap. 6, « F1 - Resume Job »).
+   */
+  private abortJob(resumable: boolean) {
+    const j = this.state.job;
+    this.jobProg = null;
+    const resumeLine = resumable && j.status === 'running' && j.current >= 0 ? j.current : null;
+    this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine } });
+  }
+
   // ---------- écran ----------
   setScreen(screen: Screen) {
     this.set({ screen, popup: null });
@@ -920,7 +1272,12 @@ export class Machine {
   escape() {
     const s = this.state;
     if (s.popup) return this.clearPopup();
-    if (this.busy) return this.cycleCancel();
+    // Pendant un job, ESC = CYCLE CANCEL (manuel chap. 6, « Canceling a Job in Progress »).
+    if (this.busy || s.job.status === 'running') return this.cycleCancel();
+    if (s.job.status === 'armed' && (s.screen === 'main' || s.screen === 'run')) {
+      this.set({ job: { ...s.job, status: 'idle' }, prompt: '' });
+      return;
+    }
     if (s.jog.keyboardPanel && s.screen === 'mdi') return this.toggleKeyboardPanel(); // manuel p. 2-7
     switch (s.screen) {
       case 'home':
@@ -930,6 +1287,10 @@ export class Machine {
       case 'setup':
       case 'shutdown':
       case 'mdi':
+      case 'load':
+        return this.setScreen('main');
+      case 'run':
+        if (s.job.sub) return this.set({ job: { ...s.job, sub: null } });
         return this.setScreen('main');
       case 'partZero':
         if (s.pz.table) return this.set({ pz: { ...s.pz, table: false } });
@@ -968,7 +1329,9 @@ export class Machine {
       const base = m.feed.perRev ? m.feed.value * this.state.spindle.actualRpm : m.feed.value;
       return (base * this.state.feedOverride) / 100;
     }
-    // G0 : la correction d'avance n'agit pas sur les rapides (manuel p. 11-2, « CAUTION »).
+    // G0 : la correction d'avance n'agit pas sur les rapides (manuel p. 11-2, « CAUTION »),
+    // sauf si Rapid Override est activé dans le menu Run (manuel chap. 6, « F9 – Rapid On/Off »).
+    if (m.kind === 'rapid' && this.jobRunning && this.state.job.rapidOverride) return ((m.rate ?? 0) * this.state.feedOverride) / 100;
     return m.rate ?? 0;
   }
 
@@ -1014,7 +1377,14 @@ export class Machine {
 
       // File d'exécution (jog incrémental, prise d'origine, rapides, avances, actions).
       let budget = dt;
-      while (this.state.moves.length && budget > 0) {
+      let guard = 0;
+      while (budget > 0 && guard++ < 2000) {
+        // File vide pendant un job : on interprète la ligne suivante du programme.
+        if (!this.state.moves.length) {
+          if (!this.feedJob()) break;
+          changed = true;
+          continue;
+        }
         const m = this.state.moves[0];
         const s = this.state;
         if ((s.feedHold || s.programStop) && m.kind !== 'jog') break;
