@@ -357,6 +357,35 @@ span.g-feed { color: #5fd3ff; }
 .keys td:first-child { white-space: nowrap; font-family: monospace; }
 .disclaimer { font-size: 13px; color: #5b6773; border-top: 1px solid #dde2e6; padding-top: 8px; }
 
+/* ---------- Exercices guidés (phase 4) ---------- */
+.ex-list { padding-left: 20px; }
+.ex-list li { margin-bottom: 8px; }
+.ex-list button {
+  text-align: left; width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #c9d0d6; background: #fff;
+  color: #1a1f24; font: inherit; line-height: 1.35; cursor: pointer;
+}
+.ex-panel {
+  position: fixed; left: 12px; bottom: 12px; z-index: 8; width: min(440px, 92vw); max-height: 70dvh; display: flex;
+  flex-direction: column; background: #f5f6f7; color: #1a1f24; border-radius: 10px; box-shadow: 0 6px 24px #0008;
+  font-size: 14px; user-select: text;
+}
+.ex-panel header { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid #dde2e6; }
+.ex-panel header button { min-width: 40px; min-height: 36px; border-radius: 6px; border: 1px solid #b9c0c7; background: #fff; }
+.ex-panel.folded { max-height: none; }
+.ex-body { overflow: auto; padding: 4px 12px 10px; }
+.ex-body .row { display: flex; flex-wrap: wrap; gap: 6px; }
+.ex-body .row button { padding: 9px 12px; border-radius: 6px; border: 1px solid #b9c0c7; background: #fff; color: #1a1f24; }
+.ex-body .row .primary { background: #1f6fd1; border-color: #1f6fd1; color: #fff; }
+.ex-body ol { padding-left: 18px; line-height: 1.4; }
+.ex-body li { margin-bottom: 6px; }
+.ex-body li label { display: flex; gap: 8px; align-items: flex-start; }
+.ex-body li input { width: 22px; height: 22px; flex: none; }
+.ex-body li.done span { color: #7b8691; }
+.ex-body .src { white-space: normal; }
+.ex-results { list-style: none; padding: 6px 8px; background: #fff; border-radius: 6px; }
+.ex-results .ok { color: #1d7a33; }
+.ex-results .ko { color: #b3261e; }
+
 /* ---------- Écrans étroits (tablette en portrait) ---------- */
 @media (max-aspect-ratio: 1/1) {
   :root { --k: clamp(38px, calc((100vw - 60px) / 6.6), 64px); }
