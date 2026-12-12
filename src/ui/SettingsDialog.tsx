@@ -68,6 +68,16 @@ export function SettingsDialog({ value, onSave, onClose, onToolTable }: Props) {
             <input type="checkbox" checked={s.doorInterlock} onChange={(e) => set('doorInterlock', e.target.checked)} />
             Porte ouverte = broche et cycle bloqués
           </label>
+          <label>Choix de la gamme de broche
+            <select value={s.rangeSelect} onChange={(e) => set('rangeSelect', e.target.value as Settings['rangeSelect'])}>
+              <option value="lever">Levier sur la machine (sélecteur L/M/H)</option>
+              <option value="mcode">Par le programme : M41 = L, M42 = M, M43 = H (manuel p. 12-5)</option>
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={s.stopOnToolChange} onChange={(e) => set('stopOnToolChange', e.target.checked)} />
+            Arrêt à chaque changement d'outil dans un programme (tourelle manuelle, manuel p. 2-2)
+          </label>
           <fieldset>
             <legend>Gammes de broche (tr/min)</legend>
             {(['L', 'M', 'H'] as Range[]).map((r) => (

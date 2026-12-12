@@ -8,6 +8,7 @@
  *
  * Codes traités en phase 2 (niveau 1 du plan) : G00 G01 G02 G03 G04 G20 G21 G28 G40 G50 G53 G54–G59
  * G96 G97 G98 G99, M00 M01 M02 M03 M04 M05 M07 M08 M09 M30, mots N F S T X Z U W I K R P.
+ * Ajout phase 3 : M41 M42 M43 (gamme de broche, manuel p. 12-5), selon le réglage « Choix de la gamme ».
  * Sources : manuel chap. 10 (mots), chap. 11 (codes G, p. 11-1 à 11-27), chap. 12 (codes M).
  *
  * Ordre d'exécution dans une ligne (choix du simulateur, le manuel ne le détaille pas) :
@@ -16,7 +17,7 @@
  */
 import { GcodeError, parseLine, Word } from './parser';
 import type { Pos } from '../machine/machine';
-import type { Settings, Units } from '../machine/settings';
+import type { Range, Settings, Units } from '../machine/settings';
 import { MM_PER_IN } from '../machine/settings';
 import { totalOffset, ToolLibrary } from '../machine/tools';
 
@@ -50,6 +51,7 @@ export type Action =
   | { type: 'spindle'; dir: 'cw' | 'ccw' | 'stop' }
   | { type: 'speed'; s: number; css: boolean }
   | { type: 'coolant'; what: 'mist' | 'flood' | 'off' }
+  | { type: 'range'; range: Range }
   | { type: 'tool'; tool: number; offset: number }
   | { type: 'wcs'; index: number }
   | { type: 'shift'; shift: Pos }
@@ -88,9 +90,11 @@ const G_LATER: Record<number, string> = {
   74: 'phase 4', 75: 'phase 4', 76: 'phase 4', 80: 'phase 4', 83: 'phase 4', 84: 'phase 4', 85: 'phase 4',
   90: 'phase 4', 92: 'phase 4', 94: 'phase 4',
 };
-const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 30]);
+const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 30, 41, 42, 43]);
+/** M41, M42, M43 : choix de la gamme de broche (manuel p. 12-5). */
+const M_RANGE: Record<number, Range> = { 41: 'L', 42: 'M', 43: 'H' };
 /** Codes M du manuel (p. 12-1) non simulés ou prévus plus tard. */
-const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 26, 29, 32, 33, 34, 35, 41, 42, 43, 46, 47, 50, 51, 91, 92, 93, 94, 95, 98, 99]);
+const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 26, 29, 32, 33, 34, 35, 46, 47, 50, 51, 91, 92, 93, 94, 95, 98, 99]);
 const ALLOWED = new Set(['G', 'M', 'N', 'F', 'S', 'T', 'X', 'Z', 'U', 'W', 'I', 'K', 'R', 'P']);
 
 export class Interpreter {
@@ -180,7 +184,12 @@ export class Interpreter {
       out.push({ type: 'speed', s: s.value, css: modal.css });
     }
 
-    // --- 4. M avant le mouvement. ---
+    // --- 4. M avant le mouvement. La gamme (M41-M43) passe avant la mise en route de la broche. ---
+    const mRange = ms.find((x) => M_RANGE[x] !== undefined);
+    if (mRange !== undefined) {
+      if (this.ctx.settings.rangeSelect === 'mcode') out.push({ type: 'range', range: M_RANGE[mRange] });
+      else this.warnings.push(`M${mRange} ignoré : la gamme se choisit au levier sur cette machine (réglage « Choix de la gamme de broche »). [manuel p. 12-5]`);
+    }
     const mBefore = ms.find((x) => x === 3 || x === 4 || x === 7 || x === 8);
     if (mBefore === 3) out.push({ type: 'spindle', dir: 'cw' });
     if (mBefore === 4) out.push({ type: 'spindle', dir: 'ccw' });

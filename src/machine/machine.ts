@@ -658,6 +658,10 @@ export class Machine {
   }
   setRange(range: Range) {
     const sp = this.state.spindle;
+    if (this.settings.rangeSelect === 'mcode') {
+      this.msg('Gamme choisie par le programme : M41 = L, M42 = M, M43 = H (réglage « Choix de la gamme de broche »). [manuel p. 12-5]', 'help');
+      return;
+    }
     if (sp.actualRpm > 0.5 || this.spindleTurning()) {
       this.msg('Changement de gamme broche arrêtée uniquement. [gammes : plaque de la machine (photo) ; règle : précaution du simulateur]', 'warn');
       return;
@@ -827,6 +831,14 @@ export class Machine {
       }
       case 'spindle':
         this.programSpindle(a.dir);
+        break;
+      case 'range':
+        // M41-M43 (manuel p. 12-5). Le changement réel (arrêt, passage de vitesse) est confié à la
+        // macro du constructeur ; ici la nouvelle gamme s'applique tout de suite (choix du simulateur).
+        if (a.range !== s.spindle.range) {
+          this.set({ spindle: { ...s.spindle, range: a.range } });
+          this.msg(`Spindle range ${a.range}`);
+        }
         break;
       case 'coolant':
         if (!s.coolant.auto) {
