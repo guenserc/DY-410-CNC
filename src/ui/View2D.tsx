@@ -268,6 +268,33 @@ function drawStock(g: CanvasRenderingContext2D, stock: Stock, X: (z: number) => 
     }
   }
   g.restore();
+  drawThreads(g, stock, X, oy, scale);
+}
+
+/**
+ * Zones filetées : dents en V entre le fond du filet et le diamètre extérieur, au pas du filetage.
+ * Dessin symbolique (le profil ne peut pas montrer l'hélice) : choix du simulateur.
+ */
+function drawThreads(g: CanvasRenderingContext2D, stock: Stock, X: (z: number) => number, oy: number, scale: number) {
+  const n = stock.outer.length;
+  g.save();
+  g.fillStyle = '#2b333c'; // couleur du fond : les creux du filet
+  for (let i = 0; i < n; i++) {
+    const root = stock.threadRoot[i];
+    const out = stock.outer[i];
+    if (root <= 0 || root >= out || out <= stock.inner[i]) continue;
+    const lead = stock.threadLead[i] || 1;
+    // Profondeur du creux à cette tranche : triangle au pas « lead » (0 au sommet, maxi au fond).
+    const z = (i + 0.5) * CELL;
+    const phase = (z / lead) % 1;
+    const depth = (out - root) * (1 - Math.abs(2 * phase - 1));
+    if (depth <= 0) continue;
+    const x0 = X(i * CELL);
+    const wpx = CELL * scale + 0.5;
+    g.fillRect(x0, oy + (out - depth) * scale, wpx, depth * scale);
+    g.fillRect(x0, oy - out * scale, wpx, depth * scale);
+  }
+  g.restore();
 }
 
 function drawTrace(g: CanvasRenderingContext2D, m: Machine, X: (z: number) => number, Y: (r: number) => number) {

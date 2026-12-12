@@ -13,6 +13,56 @@ export interface SpindleRange {
   max: number;
 }
 
+/**
+ * Paramètres machine utilisés par les cycles (manuel chap. 14, « Machine Parameters »).
+ * Sur la commande, ils sont en pouces ; ici ils sont stockés en mm (convertis depuis les valeurs par défaut
+ * du texte du chap. 14). Les « Mod. » des cycles (lignes 1 des formes à 2 lignes) partent de ces valeurs
+ * au début de chaque programme (p. 11-13 et 11-21).
+ */
+export interface CycleParams {
+  /** P43 – profondeur de passe G71/G72, rayon, mm (p. 14-19 : 0,01" ; le tableau p. 14-10 dit 0,001). */
+  depth: number;
+  /** P44 – dégagement en fin de passe G71/G72, mm (p. 14-19 : 0). */
+  escape: number;
+  /** P58 – angle de dégagement G71/G72, degrés (p. 14-21 ; 45 au tableau p. 14-10). */
+  escapeAngle: number;
+  /** P73 – retrait de débourrage G74/G75, mm (p. 14-22 : 0,05"). */
+  peckRetract: number;
+  /** P83 – garde au-dessus du fond de trou en G83, mm (p. 14-23 ; 0,05" au tableau p. 14-10). */
+  drillClearance: number;
+  /** P49 – chanfrein de sortie G92/G76, en multiple du pas (p. 14-20 : 0). */
+  threadChamfer: number;
+  /** P50 – nombre de passes de finition G76 (p. 14-20 : 1). */
+  threadFinishCount: number;
+  /** P51 – angle de pénétration G76, degrés (p. 14-20 : 0). */
+  threadAngle: number;
+  /** P52 – profondeur de passe mini G76, rayon, mm (p. 14-20 : 0,001"). */
+  threadMinDepth: number;
+  /** P53 – surépaisseur de finition G76, rayon, mm (p. 14-20 : 0,01" ; le tableau dit 0.0). */
+  threadAllowance: number;
+  /** P245/P246 – seuil de la « virgule implicite » de D, P, Q (p. 14-31 : 99). */
+  impliedThresholdIn: number;
+  impliedThresholdMm: number;
+  /** P247 – G70 en une seule passe (1) au lieu de plusieurs (0, défaut) (p. 11-12, tableau p. 14-12). */
+  g70SinglePass: boolean;
+}
+
+export const DEFAULT_CYCLE_PARAMS: CycleParams = {
+  depth: 0.254,
+  escape: 0,
+  escapeAngle: 45,
+  peckRetract: 1.27,
+  drillClearance: 1.27,
+  threadChamfer: 0,
+  threadFinishCount: 1,
+  threadAngle: 0,
+  threadMinDepth: 0.0254,
+  threadAllowance: 0.254,
+  impliedThresholdIn: 99,
+  impliedThresholdMm: 99,
+  g70SinglePass: false,
+};
+
 export interface Settings {
   /** Version du logiciel de commande reproduite (affichée par Alt+V). */
   softwareVersion: string;
@@ -58,6 +108,8 @@ export interface Settings {
   chuckLength: number;
   stockDia: number;
   stockStickout: number;
+  /** Paramètres des cycles G70-G76, G83 (manuel chap. 14). */
+  cycles: CycleParams;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -86,6 +138,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chuckLength: 70,
   stockDia: 50,
   stockStickout: 90,
+  cycles: { ...DEFAULT_CYCLE_PARAMS },
 };
 
 const KEY = 'dy410.settings.v1';
@@ -99,6 +152,8 @@ export function loadSettings(storage: Pick<Storage, 'getItem'> | undefined = glo
       ...structuredClone(DEFAULT_SETTINGS),
       ...parsed,
       spindleRanges: { ...DEFAULT_SETTINGS.spindleRanges, ...(parsed.spindleRanges ?? {}) },
+      // Réglages enregistrés avant la phase 4 : pas encore de paramètres de cycles.
+      cycles: { ...DEFAULT_CYCLE_PARAMS, ...(parsed.cycles ?? {}) },
     };
   } catch {
     return structuredClone(DEFAULT_SETTINGS);

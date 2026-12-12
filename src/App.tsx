@@ -12,6 +12,7 @@ import { Mpg } from './ui/Mpg';
 import { MachineSide } from './ui/MachineSide';
 import { SettingsDialog } from './ui/SettingsDialog';
 import { HelpDialog } from './ui/HelpDialog';
+import { ExerciseList, ExercisePanel } from './ui/Exercises';
 import { useKeyboard } from './ui/useKeyboard';
 import { ExplainContext } from './ui/explain';
 
@@ -20,9 +21,11 @@ const SEEN_HELP = 'dy410.seenHelp';
 export default function App() {
   const m = useMemo(() => new Machine(loadSettings()), []);
   // Première visite : on ouvre l'aide « Premiers pas ».
-  const [dialog, setDialog] = useState<'settings' | 'help' | null>(() =>
+  const [dialog, setDialog] = useState<'settings' | 'help' | 'exercises' | null>(() =>
     localStorage.getItem(SEEN_HELP) ? null : 'help',
   );
+  /** Exercice guidé ouvert dans le panneau flottant (phase 4). */
+  const [exercise, setExercise] = useState<string | null>(null);
   const [explainOn, setExplainOn] = useState(false);
   const [explainText, setExplainText] = useState<string | null>(null);
   const explain = useMemo(() => ({ on: explainOn, show: setExplainText }), [explainOn]);
@@ -76,6 +79,7 @@ export default function App() {
         >
           Découverte
         </button>
+        <button type="button" onClick={() => setDialog('exercises')}>Exercices</button>
         <button type="button" onClick={() => setDialog('help')}>Aide</button>
         <button type="button" onClick={() => setDialog('settings')}>Réglages</button>
         <button type="button" onClick={fullscreen} title="Plein écran">⛶</button>
@@ -109,6 +113,16 @@ export default function App() {
         />
       )}
       {dialog === 'help' && <HelpDialog onClose={closeHelp} />}
+      {dialog === 'exercises' && (
+        <ExerciseList
+          onClose={() => setDialog(null)}
+          onPick={(id) => {
+            setExercise(id);
+            setDialog(null);
+          }}
+        />
+      )}
+      {exercise && <ExercisePanel key={exercise} m={m} id={exercise} onClose={() => setExercise(null)} onList={() => setDialog('exercises')} />}
       {explainOn && explainText && (
         <div className="explain-bubble" role="status" onClick={() => setExplainText(null)}>
           {explainText}

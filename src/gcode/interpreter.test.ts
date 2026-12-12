@@ -118,7 +118,7 @@ describe('interpréteur (manuel chap. 11)', () => {
     expectCode(() => interp().block('G7'), 502);
     expectCode(() => interp().block('M77'), 503);
     expectCode(() => interp().block('M3 M8'), 506);
-    expectCode(() => interp().block('G71 U1 R0.5'), null);
+    expectCode(() => interp().block('G65 P9100'), null); // macros : phase 5
   });
 
   it('M3 avant le mouvement, M5 après (ordre du simulateur)', () => {
