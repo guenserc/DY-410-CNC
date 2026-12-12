@@ -97,6 +97,12 @@ export interface CycleModal {
   thread: { finish: number; chamfer: number; angle: number; minDepth: number; allowance: number };
   /** Surépaisseurs laissées par la dernière ébauche G71/G72/G73 (rayon, Z), pour les passes de G70 (p. 11-12). */
   lastFinish: { u: number; w: number };
+  /**
+   * G90/G92/G94 : dernière cible (coordonnées du chariot) et conicité R. Une ligne suivante qui ne donne que X
+   * (ou que Z) garde l'autre cote : c'est ce qui permet d'écrire « X42 » seul (manuel p. 11-1, codes modaux ;
+   * cotes gardées = comportement usuel de ces cycles, le manuel ne le détaille pas).
+   */
+  simple: { x: number; z: number; r: number } | null;
 }
 
 export function defaultCycle(p: CycleParams): CycleModal {
@@ -108,6 +114,7 @@ export function defaultCycle(p: CycleParams): CycleModal {
     g73: { i: 0, k: 0, passes: 1 },
     thread: { finish: p.threadFinishCount, chamfer: p.threadChamfer, angle: p.threadAngle, minDepth: p.threadMinDepth, allowance: p.threadAllowance },
     lastFinish: { u: 0, w: 0 },
+    simple: null,
   };
 }
 
@@ -219,6 +226,8 @@ export class Interpreter {
       if (!threading) throw new GcodeError(504, 'Invalid parameter on line', 'E (pas de filetage) ne s\'utilise qu\'en G32, G76 ou G92 ; ailleurs l\'avance se donne par F. [manuel p. 10-1]');
       modal.f = e.value * scale;
     }
+    // Quitter G90/G92/G94 oublie les cotes gardées par ces cycles.
+    if (st.cycle && modal.motion !== st.modal.motion) st.cycle.simple = null;
     st.modal = modal;
     out.push({ type: 'modal', modal: { ...modal } });
 
@@ -412,8 +421,17 @@ export class Interpreter {
    */
   private simpleCycle(g: 90 | 92 | 94, w: Word[], scale: number, endPos: Pos): Action[] {
     const start = this.here();
-    const end = { z: endPos.z, r: endPos.x / 2 };
-    const r = (one(w, 'R')?.value ?? 0) * scale;
+    const c = this.cyc();
+    // Cote absente de la ligne = cote du cycle précédent (même mode G90/G92/G94).
+    const prev = c.simple;
+    const hasX = has(w, 'X') || has(w, 'U');
+    const hasZ = has(w, 'Z') || has(w, 'W');
+    const x = hasX || !prev ? endPos.x : prev.x;
+    const z = hasZ || !prev ? endPos.z : prev.z;
+    const rw = one(w, 'R');
+    const r = rw ? rw.value * scale : prev && !(hasX && hasZ) ? prev.r : 0;
+    c.simple = { x, z, r };
+    const end = { z, r: x / 2 };
     const lw = one(w, 'L');
     let steps: C.Step[];
     if (g === 90) {
