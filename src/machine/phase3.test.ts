@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, Settings } from './settings';
 import { EXAMPLES } from './programs';
 import { caliper } from './stock';
 import { dryRun, searchLine } from '../gcode/dryrun';
+import * as J from './jobScreens';
 
 function run(m: Machine, seconds: number, step = 0.02) {
   for (let t = 0; t < seconds; t += step) m.tick(step);
@@ -193,5 +194,58 @@ describe('marche à blanc (graphique, durée, recherche)', () => {
     expect(searchLine(lines, 'T3')).toBe(3);
     expect(searchLine(lines, 'T0101')).toBe(1);
     expect(searchLine(lines, 'N99')).toBeNull();
+  });
+});
+
+/** Stockage en mémoire, pour tester l'enregistrement des programmes sans navigateur. */
+function memoryStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear: () => data.clear(),
+    getItem: (k: string) => data.get(k) ?? null,
+    key: (i: number) => [...data.keys()][i] ?? null,
+    removeItem: (k: string) => void data.delete(k),
+    setItem: (k: string, v: string) => void data.set(k, v),
+  };
+}
+
+describe('écrans Load Job et Edit', () => {
+  it('import, édition, vérification, enregistrement et suppression', () => {
+    const m = new Machine(DEFAULT_SETTINGS, memoryStorage());
+    J.openLoad(m);
+    expect(m.state.screen).toBe('load');
+    J.importProgram(m, 'Mon Axe.NC', 'G21\nG0 X50 Z5\nM30\n');
+    expect(m.state.load.selected).toBe('mon-axe.cnc');
+    J.openEditor(m, undefined, undefined, 'load');
+    expect(m.state.edit?.text).toContain('G0 X50 Z5');
+    J.editSetText(m, 'G21\nG0 X50 Z5\nG7\nM30');
+    expect(J.editCheck(m)).toBe(false);
+    expect(m.state.edit?.error?.line).toBe(2);
+    J.editSetText(m, 'G21\nG0 X60 Z5\nM30');
+    expect(J.editCheck(m)).toBe(true);
+    J.editSave(m);
+    m.escape();
+    expect(m.state.screen).toBe('load');
+    J.loadAccept(m);
+    expect(m.state.job.name).toBe('mon-axe.cnc');
+    expect(m.state.job.lines[1]).toBe('G0 X60 Z5');
+    J.openLoad(m);
+    J.loadDelete(m);
+    J.loadDelete(m); // second appui = confirmation
+    expect(J.programs(m).some((p) => p.name === 'mon-axe.cnc')).toBe(false);
+  });
+
+  it('ESC dans l\'éditeur prévient une fois si le programme n\'est pas enregistré', () => {
+    const m = new Machine(DEFAULT_SETTINGS, memoryStorage());
+    J.openLoad(m);
+    J.loadNew(m);
+    expect(m.state.screen).toBe('edit');
+    m.escape();
+    expect(m.state.screen).toBe('edit');
+    m.escape();
+    expect(m.state.screen).toBe('load');
   });
 });

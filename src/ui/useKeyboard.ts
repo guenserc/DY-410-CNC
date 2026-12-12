@@ -24,6 +24,8 @@ export function useKeyboard(m: Machine, enabled: boolean, onFunctionKey: (n: num
       // seuls F1-F10, Échap et les raccourcis Alt/Ctrl restent actifs (sauf flèches en jog clavier, p. 2-7).
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       if (typing && !fn && k !== 'Escape' && !e.altKey && !e.ctrlKey && !(m.state.jog.keyboardPanel && ARROWS[k])) return;
+      // Dans l'éditeur de programme (F6 Edit), Ctrl+A, Ctrl+C, Ctrl+V… servent au texte : seuls F1-F10 et Échap restent actifs.
+      if (e.target instanceof HTMLTextAreaElement && !fn && k !== 'Escape') return;
 
       if (fn && e.ctrlKey) m.aux(Number(fn[1]));
       else if (fn && Number(fn[1]) <= 10) onFunctionKey(Number(fn[1]));

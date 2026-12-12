@@ -116,6 +116,48 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .mdi-hist { color: #cfcfcf; }
 .mdi-hist .err { color: #ff5b5b; }
 code { color: #ffd84a; }
+
+/* ---------- Écrans de programme (phase 3) : Load Job, Edit, Graph, Run, lignes du job ---------- */
+/* Éditeur et graphique : le DRO se réduit encore pour laisser la place au texte ou au tracé. */
+.left:has(.screen.wide) .monitor { flex: 3.2; }
+.screen.wide .scr-top { font-size: 0.8em; }
+.screen.wide .messages { height: 3.2em; }
+.alert { color: #ff5b5b; }
+.file-list { flex: 1; min-height: 0; overflow: auto; border: 1px solid #333; }
+.file-list .file { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; cursor: pointer; min-height: 30px; align-items: center; }
+.file-list .file.loaded span:first-child::after { content: '  ◄ job'; color: #6fe06f; }
+.file-list .file.sel { background: #5fd3ff; color: #000; }
+.file-list .file.sel .dim { color: #123; }
+.ed-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.ed-head input { font: inherit; background: #111; color: #fff; border: 1px solid #5fd3ff; padding: 2px 6px; width: 16em; }
+.ed-body { flex: 1; min-height: 0; display: flex; border: 1px solid #333; }
+.ed-gutter { overflow: hidden; color: #6c7a86; text-align: right; padding: 4px 6px; background: #0b0f13; user-select: none; }
+.ed-gutter div, .editor textarea { line-height: 1.35; }
+.ed-gutter .err { background: #ff5b5b; color: #000; }
+.editor textarea {
+  flex: 1; min-width: 0; resize: none; border: 0; outline: 0; padding: 4px 8px; background: #000; color: #e6e6e6;
+  font: inherit; white-space: pre; overflow: auto; user-select: text; -webkit-user-select: text;
+}
+.graph-svg { flex: 1; min-height: 0; width: 100%; background: #06121a; border: 1px solid #333; touch-action: none; }
+.graph-svg .g-chuck { fill: #3a4048; }
+.graph-svg .g-stock { fill: #4b5560; opacity: 0.55; }
+.graph-svg .g-axis { stroke: #7a8a99; stroke-dasharray: 12 4 2 4; stroke-width: 1; }
+.graph-svg .g-zero line { stroke: #6fe06f; stroke-width: 2; }
+.graph-svg path { fill: none; vector-effect: non-scaling-stroke; }
+.graph-svg .g-rapid { stroke: #ffd24a; stroke-dasharray: 6 5; stroke-width: 1.3; }
+.graph-svg .g-feed { stroke: #5fd3ff; stroke-width: 2; }
+.graph-svg .g-skipped { stroke: #777; stroke-dasharray: 2 4; stroke-width: 1; }
+.graph-svg .g-tool { fill: #ff5b5b; }
+.graph-svg .g-label { fill: #9fb3c2; font-size: 16px; font-family: system-ui, sans-serif; }
+span.g-rapid { color: #ffd24a; }
+span.g-feed { color: #5fd3ff; }
+.run-state { display: flex; flex-wrap: wrap; gap: 4px 16px; color: #cfcfcf; }
+.job-lines { border: 1px solid #333; padding: 4px 8px; }
+.job-lines .gcode div { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.job-lines .gcode .ln { display: inline-block; width: 4ch; color: #6c7a86; text-align: right; margin-right: 1ch; }
+.job-lines .gcode .cur { background: #5fd3ff; color: #000; }
+.job-lines .gcode .cur .ln { color: #123; }
+.job-lines .gcode .err { color: #ff5b5b; }
 .popup { border: 2px solid #5fd3ff; padding: 10px; white-space: pre-line; background: #0b1a22; }
 .fbar { display: grid; grid-template-columns: repeat(11, 1fr); gap: 3px; padding: 4px; background: #111; }
 .fkey {

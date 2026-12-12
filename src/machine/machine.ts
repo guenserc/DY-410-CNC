@@ -137,6 +137,40 @@ export interface JobState {
   error: { line: number; text: string } | null;
 }
 
+/** Écran F2 Load Job (manuel p. 3-2) : fichier sélectionné, tri, confirmation de suppression. */
+export interface LoadState {
+  selected: string | null;
+  sort: 'alpha' | 'date';
+  /** Nom du fichier dont la suppression attend une confirmation (second appui sur F4). */
+  confirmDelete: string | null;
+}
+
+/** Éditeur F6 Edit (manuel p. 3-3). Brouillon jusqu'à F10 Save. */
+export interface EditState {
+  name: string;
+  text: string;
+  dirty: boolean;
+  /** Premier ESC avec des modifications non enregistrées : on prévient, le second abandonne. */
+  escArmed: boolean;
+  /** Erreur trouvée par F1 Check (ligne 0 = première). */
+  error: { line: number; text: string } | null;
+  returnTo: Screen;
+}
+
+/** Écran F8 Graph (manuel p. 3-4 et 3-5). */
+export interface GraphState {
+  name: string;
+  lines: string[];
+  /** Première ligne exécutée (Search/Resume) : ce qui précède est tracé en pointillé (manuel chap. 6, F8). */
+  startLine: number;
+  /** Agrandissement (1 = tout voir) et centre de la vue, mm (Z, rayon). */
+  zoom: number;
+  center: { z: number; r: number } | null;
+  /** Compteur incrémenté par F5 Redraw : relance le tracé progressif. */
+  redraw: number;
+  returnTo: Screen;
+}
+
 export interface MdiState {
   input: string;
   history: { text: string; ok: boolean }[];
@@ -205,6 +239,9 @@ export interface MachineState {
   pz: PartZeroEdit;
   mdi: MdiState;
   job: JobState;
+  load: LoadState;
+  edit: EditState | null;
+  graph: GraphState | null;
   messages: Message[];
   prompt: string;
   /** Fenêtre d'information temporaire (Alt+V, etc.). */
@@ -275,6 +312,9 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: Setup
     pz: { axis: 'Z', position: '0', tool: String(setup.offsetNum), setAll: false, field: 'position', table: false },
     mdi: { input: '', history: [] },
     job: emptyJob(),
+    load: { selected: null, sort: 'alpha', confirmDelete: null },
+    edit: null,
+    graph: null,
     messages: [],
     prompt: 'Press CYCLE START to home machine',
     popup: null,
@@ -317,6 +357,8 @@ export class Machine {
   private version = 0;
   /** Stockage des réglages, outils, origines et programmes. undefined en test = rien n'est écrit. */
   readonly storage: Storage | undefined;
+  /** Demande d'import de fichier (bouton F2 USB/LAN) : branchée par l'écran Load Job, qui ouvre le sélecteur. */
+  onImportRequest?: () => void;
   /** État de l'interpréteur pendant un job (modes, outil, position de fin de la dernière ligne). */
   private jobProg: ProgState | null = null;
 
@@ -1292,6 +1334,17 @@ export class Machine {
       case 'run':
         if (s.job.sub) return this.set({ job: { ...s.job, sub: null } });
         return this.setScreen('main');
+      case 'graph':
+        return this.set({ screen: s.graph?.returnTo ?? 'main', graph: null });
+      case 'edit': {
+        const ed = s.edit;
+        if (ed && ed.dirty && !ed.escArmed) {
+          this.set({ edit: { ...ed, escArmed: true } });
+          this.msg('Programme non enregistré : F10 Save pour le garder, ESC encore pour abandonner les modifications. [précaution du simulateur]', 'warn');
+          return;
+        }
+        return this.set({ screen: ed?.returnTo ?? 'main', edit: null });
+      }
       case 'partZero':
         if (s.pz.table) return this.set({ pz: { ...s.pz, table: false } });
         return this.setScreen('setup');

@@ -8,7 +8,9 @@ import type { Machine } from '../machine/machine';
 import { MM_PER_IN } from '../machine/settings';
 import { useMachine } from './useMachine';
 import * as S from '../machine/screens';
+import * as J from '../machine/jobScreens';
 import { MdiView, PartZeroView, ToolLibraryView } from './SetupScreens';
+import { EditorView, GraphView, JobLinesView, LoadJobView, RunView } from './JobScreens';
 
 interface FKey {
   label: string;
@@ -29,7 +31,7 @@ export function functionKeys(m: Machine): (FKey | null)[] {
       { label: 'Part', action: () => S.openPartZero(m) },
       { label: 'Tool', action: () => S.openToolLibrary(m, 'geometry', 'setup') },
       { label: 'Config', action: () => m.msg('F3 Config : les réglages du simulateur sont dans le bouton « Réglages » en haut. [manuel chap. 14]', 'help') },
-      { label: 'Feed', action: later(m, 'F4 Feed', 'phase 3', 'chap. 6') },
+      { label: 'Feed', action: later(m, 'F4 Feed (Power Feed)', 'une phase après le MVP ; en attendant, F3 MDI fait les mêmes mouvements', 'chap. 6, « Power Feed »') },
       null, null, null, null, null, null,
     ];
   }
@@ -47,6 +49,8 @@ export function functionKeys(m: Machine): (FKey | null)[] {
     ];
   }
   if (s.screen === 'mdi') return [null, null, null, null, null, null, null, null, null, null];
+  const job = jobKeys(m);
+  if (job) return job;
   if (s.screen === 'shutdown') {
     return [
       { label: 'Park', action: () => { m.setScreen('main'); m.toolCheck(); } },
@@ -56,19 +60,99 @@ export function functionKeys(m: Machine): (FKey | null)[] {
       null,
     ];
   }
+  // Écran principal pendant un job : touches de l'écran d'exécution (manuel chap. 6, p. 6-1).
+  if (m.jobRunning) {
+    const j = s.job;
+    return [
+      null, null, null,
+      { label: j.skips ? 'Skips Off' : 'Skips On', action: () => J.runToggle(m, 'skips') },
+      s.singleBlock ? { label: 'Auto', action: () => m.toggleSingleBlock() } : null,
+      j.optionalStops ? { label: 'Stops off', action: () => J.runToggle(m, 'optionalStops') } : null,
+      null, null,
+      { label: j.rapidOverride ? 'Rapid Off' : 'Rapid On', action: () => J.runToggle(m, 'rapidOverride') },
+      null,
+    ];
+  }
   // Écran principal, manuel p. 3-1 à 3-4.
   return [
     { label: 'Setup', action: () => m.setScreen('setup') },
-    { label: 'Load Job', action: later(m, 'F2 Load Job', 'phase 3', 'p. 3-2') },
+    { label: 'Load Job', action: () => J.openLoad(m) },
     { label: 'MDI', action: () => S.openMdi(m) },
-    { label: 'Run', action: later(m, 'F4 Run', 'phase 3', 'p. 3-3 et chap. 6') },
+    { label: 'Run', action: () => J.openRun(m) },
     { label: 'CAM', action: later(m, 'F5 CAM (Intercon)', 'phase 5', 'p. 3-3 et chap. 8') },
-    { label: 'Edit', action: later(m, 'F6 Edit', 'phase 3', 'p. 3-3') },
+    { label: 'Edit', action: () => J.openEditor(m, undefined, undefined, 'main') },
     { label: 'Utility', action: later(m, 'F7 Utility', 'une phase après le MVP', 'chap. 7') },
-    { label: 'Graph', action: later(m, 'F8 Graph', 'phase 3', 'p. 3-4') },
+    { label: 'Graph', action: () => J.openGraph(m) },
     { label: 'Tool Wear', action: () => S.openToolLibrary(m, 'wear', 'main') },
     { label: 'Shutdown', action: () => m.setScreen('shutdown') },
   ];
+}
+
+/** Touches des écrans Load Job, Edit, Graph et Run (phase 3). null si l'écran n'en fait pas partie. */
+function jobKeys(m: Machine): (FKey | null)[] | null {
+  const s = m.state;
+  const j = s.job;
+  switch (s.screen) {
+    case 'load':
+      // Manuel p. 3-2. F1 New, F3 Export et F4 Delete : ajouts du simulateur (pas de gestionnaire de fichiers).
+      return [
+        { label: 'New', action: () => J.loadNew(m) },
+        { label: 'USB/LAN', action: () => m.onImportRequest?.() },
+        { label: 'Export', action: () => J.exportProgram(m) },
+        { label: s.load.confirmDelete ? 'Confirm' : 'Delete', action: () => J.loadDelete(m) },
+        { label: s.load.sort === 'alpha' ? 'Date' : 'Alpha', action: () => J.loadToggleSort(m) },
+        { label: 'Edit', action: () => J.openEditor(m, undefined, undefined, 'load') },
+        null,
+        { label: 'Graph', action: () => J.openGraph(m) },
+        null,
+        { label: 'Accept', action: () => J.loadAccept(m) },
+      ];
+    case 'edit':
+      return [
+        { label: 'Check', action: () => J.editCheck(m) },
+        null, null, null, null, null, null,
+        { label: 'Graph', action: () => J.openGraph(m) },
+        null,
+        { label: 'Save', action: () => J.editSave(m) },
+      ];
+    case 'graph':
+      // Manuel p. 3-4 et 3-5 (F3 Set Range non simulé ; F6 Pan = glisser au doigt ou à la souris).
+      return [
+        null, null, null,
+        { label: 'Time Est.', action: () => J.graphTime(m) },
+        { label: 'Redraw', action: () => J.graphRedraw(m) },
+        null,
+        { label: 'Zoom In', action: () => J.graphZoom(m, 1.5) },
+        { label: 'Zoom Out', action: () => J.graphZoom(m, 1 / 1.5) },
+        { label: 'Zoom All', action: () => J.graphZoom(m, 'all') },
+        null,
+      ];
+    case 'run':
+      // Manuel chap. 6, « Run menu » : les étiquettes indiquent l'état obtenu en appuyant.
+      if (j.sub === 'search') {
+        return [
+          { label: j.doLastToolChange ? 'Tool Chg NO' : 'Tool Chg YES', action: () => J.runToggle(m, 'doLastToolChange') },
+          null, null, null, null, null, null,
+          { label: 'Graph', action: () => J.openGraph(m) },
+          null, null,
+        ];
+      }
+      if (j.sub === 'resume') return [null, null, null, null, null, null, null, { label: 'Graph', action: () => J.openGraph(m) }, null, null];
+      return [
+        { label: 'Resume Job', action: () => J.runResume(m) },
+        { label: 'Search', action: () => J.runSearch(m) },
+        null,
+        { label: j.skips ? '/Skips Off' : '/Skips On', action: () => J.runToggle(m, 'skips') },
+        { label: 'Block Mode', action: () => m.toggleSingleBlock() },
+        { label: j.optionalStops ? 'Opt Stops Off' : 'Opt Stops On', action: () => J.runToggle(m, 'optionalStops') },
+        null,
+        { label: 'Graph', action: () => J.openGraph(m) },
+        { label: j.rapidOverride ? 'Rapid Off' : 'Rapid On', action: () => J.runToggle(m, 'rapidOverride') },
+        null,
+      ];
+    default:
+      return null;
+  }
 }
 
 /** Touches de la table d'outils (p. 4-2 et 4-3) et de l'écran d'usure (p. 4-4 et 4-5). */
@@ -144,7 +228,7 @@ export function Screen({ m }: { m: Machine }) {
 
   return (
     <div
-      className={`screen${s.screen === 'tools' || s.screen === 'partZero' || s.screen === 'mdi' ? ' compact' : ''}`}
+      className={`screen${['tools', 'partZero', 'mdi', 'load', 'edit', 'graph', 'run'].includes(s.screen) ? ' compact' : ''}${s.screen === 'edit' || s.screen === 'graph' ? ' wide' : ''}`}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="scr-top">
@@ -170,7 +254,7 @@ export function Screen({ m }: { m: Machine }) {
           )}
         </div>
         <div className="status">
-          <div>Job Name : <span className="v">{s.screen === 'mdi' ? 'MDI' : '(none)'}</span></div>
+          <div>Job Name : <span className="v">{s.screen === 'mdi' ? 'MDI' : (s.job.name ?? '(none)')}</span></div>
           <div>
             Tool : <span className="v">{m.toolLabel()}</span>{' '}
             <span className="dim">{m.activeTool()?.description ?? '(empty)'}</span>
@@ -231,6 +315,11 @@ export function Screen({ m }: { m: Machine }) {
         {!s.popup && s.screen === 'tools' && <ToolLibraryView m={m} />}
         {!s.popup && s.screen === 'partZero' && <PartZeroView m={m} />}
         {!s.popup && s.screen === 'mdi' && <MdiView m={m} />}
+        {!s.popup && s.screen === 'load' && <LoadJobView m={m} />}
+        {!s.popup && s.screen === 'edit' && <EditorView m={m} />}
+        {!s.popup && s.screen === 'graph' && <GraphView m={m} />}
+        {!s.popup && s.screen === 'run' && <RunView m={m} />}
+        {!s.popup && (s.screen === 'main' || s.screen === 'run') && !s.jog.keyboardPanel && <JobLinesView m={m} />}
         {!s.popup && (s.screen === 'main' || s.screen === 'mdi') && s.jog.keyboardPanel && (
           <div className="kb-panel">
             <div className="hb-title">Keyboard jog panel (Alt+J)</div>
