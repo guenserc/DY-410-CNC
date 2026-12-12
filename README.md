@@ -49,13 +49,38 @@ Hypothèses de la phase 2, à vérifier sur la vraie machine : tourelle motoris�
 (ébauche, finition, gorge 3 mm, filetage, foret Ø10, barre à aléser), ordre des actions dans une ligne
 (T, S, M3/M8, mouvement, M5/M9, G4).
 
-Les menus F2 Load Job, F4 Run, F6 Edit et F8 Graph arrivent en phase 3 ; les cycles (G70-G76, G90, G92, G94, G83-G85) en phase 4.
+## Ce qu'ajoute la phase 3 : programmes
+
+| Fonction | Source |
+|---|---|
+| F2 Load Job : liste des programmes, flèches, F5 Date/Alpha, F6 Edit, F8 Graph, F10 Accept | manuel p. 3-2 |
+| F2 USB/LAN = import d'un fichier .cnc de l'appareil ; F1 New, F3 Export, F4 Delete | ajouts du simulateur (programmes gardés dans le navigateur) |
+| F6 Edit : éditeur avec numéros de ligne, F1 Check (vérification), F10 Save | manuel p. 3-3 ; F1 Check = ajout du simulateur |
+| F8 Graph : trajectoire de la pointe réelle de chaque outil, F4 durée estimée, F5 Redraw, F7-F9 zoom, vitesse du tracé au bouton d'avance | manuel p. 3-4 et 3-5 |
+| CYCLE START en deux temps (vérification puis départ), ligne en cours surlignée | manuel p. 2-2, « Cycle Start » ; chap. 6 |
+| SINGLE BLOCK, FEED HOLD, CYCLE CANCEL (et Échap), TOOL CHECK pendant un job | manuel p. 2-2, 2-3 ; chap. 6 « Canceling a Job » |
+| M00, M01 (Optional Stops), M02/M30 (retour au début), saut de bloc « / » | manuel p. 12-3, 12-4 ; chap. 6 « F4 /Skips » |
+| F4 Run : F1 Resume Job, F2 Search (ligne, N, T ; F1 Tool Change YES/NO), F4 /Skips, F5 Block Mode, F6 Optional Stops, F9 Rapid On/Off | manuel chap. 6, « Run menu » |
+| Écran d'exécution : F4 Skips, F5 Auto, F6 Stops off, F9 Rapid | manuel chap. 6, p. 6-1 |
+| M41, M42, M43 : gamme de broche par le programme (si réglé ainsi) | manuel p. 12-5 |
+| Exemples : dressage et chariotage, ébauche et finition de profil (G02, G96), exemple du chapitre 13 | manuel chap. 13 (outils adaptés, voir l'en-tête du fichier) |
+
+Choix du simulateur, à confirmer sur la vraie machine : en reprise (Resume, Search), la broche, la vitesse et
+l'arrosage demandés avant la ligne sont remis en route ; le jog est bloqué pendant un programme ; l'éditeur
+est une zone de texte simple (au lieu de CodeMirror prévu au plan), plus légère sur tablette.
+
+Les cycles (G70-G76, G90, G92, G94, G83-G85) et les sous-programmes (M98/M99) arrivent en phase 4.
 
 ## Réglages
 
 Ce qu'on ne connaît pas encore de la vraie machine est réglable dans **Réglages** et reste enregistré dans le navigateur :
 unités (mm par défaut, ou pouces), tourelle devant (X+ vers l'opérateur) ou derrière, nombre de postes (8),
-gammes de broche, verrouillage de porte (désactivé), vitesses de jog, courses, mandrin et brut.
+gammes de broche, choix de la gamme (levier sur la machine, ou M41/M42/M43 dans le programme), arrêt à chaque
+changement d'outil (tourelle manuelle), verrouillage de porte (désactivé), vitesses de jog, courses, mandrin et brut.
+
+Questions encore ouvertes sur la vraie machine (chacune correspond à un réglage) : version du logiciel (Alt+V,
+manuel p. 2-8), nombre de postes et outils montés, façon de choisir la gamme de broche, blocage du cycle porte
+ouverte, et photos de l'écran allumé pour ajuster les menus.
 
 ## Développement
 
@@ -73,8 +98,12 @@ Organisation du code :
 - `src/machine/` : le cœur, sans affichage. `settings.ts` (réglages), `machine.ts` (états, mouvements, coupe),
   `tools.ts` (outils réels et table des correcteurs), `stock.ts` (brut et enlèvement de matière), `setup.ts`
   (sauvegarde des réglages), `screens.ts` (logique des écrans Tool, Tool Wear, Part Zero, MDI), tests `*.test.ts`.
-- `src/gcode/` : `parser.ts` (lecture d'une ligne) et `interpreter.ts` (codes G/M → actions de la machine), avec tests.
+- `src/gcode/` : `parser.ts` (lecture d'une ligne), `interpreter.ts` (codes G/M → actions de la machine) et
+  `dryrun.ts` (marche à blanc : graphique, durée, vérification, état pour Resume/Search), avec tests.
+- `src/machine/programs.ts` (exemples et programmes enregistrés) et `jobScreens.ts` (logique des écrans Load Job,
+  Edit, Graph et Run) ; l'exécution du programme est dans `machine.ts` (section « programmes (jobs) »).
 - `src/ui/` : `Panel.tsx` (pupitre), `Screen.tsx` (écran de commande), `SetupScreens.tsx` (fenêtres de réglage),
+  `JobScreens.tsx` (fenêtres de programme),
   `View2D.tsx` (vue du tour), `Mpg.tsx`, `Knob.tsx`, `MachineSide.tsx` (gammes et porte), `useKeyboard.ts` (raccourcis),
   dialogues d'aide et de réglages.
 

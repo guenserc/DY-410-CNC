@@ -109,6 +109,43 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           </li>
         </ol>
 
+        <h2>Exécuter un programme (phase 3)</h2>
+        <ol>
+          <li>
+            <b>Charger</b> : F2 Load Job, touchez un fichier (trois exemples fournis), <b>F10 Accept</b>. F1 New crée un programme,
+            F2 USB/LAN importe un fichier .cnc de l'appareil, F3 l'exporte. <span className="src">[manuel p. 3-2]</span>
+          </li>
+          <li>
+            <b>Lire et corriger</b> : <b>F6 Edit</b> ouvre le programme ; F1 Check le vérifie et place le curseur sur la ligne fautive,
+            F10 Save l'enregistre (dans le navigateur). <span className="src">[manuel p. 3-3 ; F1 Check = ajout du simulateur]</span>
+          </li>
+          <li>
+            <b>Essayer en graphique</b> : <b>F8 Graph</b> trace la trajectoire (rapides en pointillé jaune, travail en bleu). F4 donne
+            la durée estimée, F7/F8/F9 zooment, le bouton d'avance règle la vitesse du tracé. <span className="src">[manuel p. 3-4 et 3-5]</span>
+          </li>
+          <li>
+            <b>Lancer</b> : sur l'écran principal, <b>CYCLE START</b> une première fois vérifie le programme, une seconde fois le lance.
+            La ligne en cours est surlignée. <span className="src">[manuel p. 2-2, « Cycle Start »]</span>
+          </li>
+          <li>
+            <b>Bloc à bloc</b> : touche SINGLE BLOCK (voyant allumé), puis CYCLE START pour chaque ligne. Pendant le programme, F5 Auto
+            repasse en continu. <span className="src">[manuel p. 2-2 et chap. 6]</span>
+          </li>
+          <li>
+            <b>Pause et arrêt</b> : FEED HOLD (ou Espace) suspend, CYCLE START repart. CYCLE CANCEL (ou Échap) arrête le programme.
+            M00 attend CYCLE START ; M01 aussi si « Optional Stops » est activé (F4 Run ► F6). <span className="src">[manuel p. 2-2, 2-3 et 12-3]</span>
+          </li>
+          <li>
+            <b>Reprendre</b> : après CYCLE CANCEL, TOOL CHECK ou arrêt d'urgence, F4 Run ► <b>F1 Resume Job</b> puis CYCLE START
+            repart de la ligne interrompue. <b>F2 Search</b> repart d'une ligne (25), d'un bloc (N150) ou d'un outil (T3).
+            <span className="src">[manuel chap. 6, « Run menu »]</span>
+          </li>
+          <li>
+            <b>Correction d'avance</b> : le bouton FEEDRATE OVERRIDE agit sur les avances (0 à 200 %) ; sur les rapides seulement si
+            « Rapid On » (F9 du menu Run). <span className="src">[manuel p. 2-2 ; chap. 6, F9]</span>
+          </li>
+        </ol>
+
         <h2>Clavier (PC)</h2>
         <p className="dim">
           Raccourcis du manuel <span className="src">[p. 2-5 à 2-8]</span>. Certains (Ctrl+N, Ctrl+W, Ctrl+T, Ctrl+Q) sont réservés par
@@ -131,6 +168,8 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <tr><td>Alt+M</td><td>MDI</td></tr>
             <tr><td>Alt+1 à Alt+6, Alt+ + / Alt+ −</td><td>Repère pièce G54 à G59</td></tr>
             <tr><td>Flèches, Entrée, Espace</td><td>Table d'outils : déplacer le curseur, valider, changer Orient/Type</td></tr>
+            <tr><td>Flèches, Page, Début, Fin, Entrée</td><td>Load Job : choisir un fichier, Entrée = Accept</td></tr>
+            <tr><td>Dans l'éditeur</td><td>Ctrl+C, Ctrl+V, Ctrl+A… servent au texte ; F1-F10 et Échap restent actifs</td></tr>
           </tbody>
         </table>
 

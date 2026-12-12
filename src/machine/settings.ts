@@ -26,6 +26,19 @@ export interface Settings {
   toolStations: number;
   /** Gammes de broche (plaque de la machine), tr/min. */
   spindleRanges: Record<Range, SpindleRange>;
+  /**
+   * Façon de choisir la gamme de broche (question ouverte du plan) :
+   *  - 'lever' : levier manuel sur la machine (sélecteur L/M/H à côté de la vue) ;
+   *  - 'mcode' : par le programme, M41 = L, M42 = M, M43 = H (manuel p. 12-5, macros à définir
+   *    par le constructeur : « M41, M42, M43 – Select Spindle Gear Range »).
+   */
+  rangeSelect: 'lever' | 'mcode';
+  /**
+   * Arrêt à chaque changement d'outil en cours de programme, avec « Press CYCLE START to continue »
+   * (manuel p. 2-2, « Cycle Start » : « After an M0, M1, M2, or tool change… »). Utile si la tourelle
+   * est manuelle ; désactivé par défaut car la tourelle est supposée motorisée (hypothèse).
+   */
+  stopOnToolChange: boolean;
   /** Verrouillage cycle/broche quand la porte du carter est ouverte. */
   doorInterlock: boolean;
   /** Vitesses de jog, mm/min. */
@@ -58,6 +71,8 @@ export const DEFAULT_SETTINGS: Settings = {
     M: { min: 75, max: 1100 },
     H: { min: 200, max: 3000 },
   },
+  rangeSelect: 'lever',
+  stopOnToolChange: false,
   doorInterlock: false,
   jogSlow: 300,
   jogFast: 2500,
