@@ -68,7 +68,7 @@ export interface TracePoint {
 export type JogMult = 1 | 10 | 100;
 
 /** Colonnes de la table d'outils (manuel p. 4-1 à 4-3). */
-export type LibCol = 'loc' | 'orient' | 'type' | 'x' | 'z' | 'r' | 'vec' | 'desc';
+export type LibCol = 'loc' | 'orient' | 'type' | 'appr' | 'x' | 'z' | 'r' | 'vec' | 'spin' | 'max' | 'cool' | 'desc';
 
 /** Session d'édition de la table d'outils ou de l'écran d'usure (brouillon jusqu'à F10 Save). */
 export interface LibEdit {
@@ -78,8 +78,8 @@ export interface LibEdit {
   col: LibCol;
   /** Entry Mode : absolu ou incrémental (touche F4, manuel p. 4-2). */
   incremental: boolean;
-  /** Sous-menu : F2 Measure Tool, ou saisie du diamètre de mesure (F1 X Diam). */
-  sub: null | 'measure' | 'xdiam';
+  /** Sous-menu : F2 Measure Tool, saisie du diamètre de mesure (F1 X Diam) ou de la référence Z (F1 Z Ref). */
+  sub: null | 'measure' | 'xdiam' | 'zref';
   input: string;
   dirty: boolean;
   /** Premier ESC avec des modifications non enregistrées : on prévient, le second abandonne. */

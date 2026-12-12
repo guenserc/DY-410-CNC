@@ -12,7 +12,8 @@ import { ORIENTS, round4, TOOL_TYPES, ToolRow } from './tools';
 
 // ===================== Table d'outils et usure =====================
 
-export const GEOMETRY_COLS: LibCol[] = ['loc', 'orient', 'type', 'x', 'z', 'r', 'vec', 'desc'];
+/** Colonnes de la table, dans l'ordre de la capture du manuel p. 4-1. */
+export const GEOMETRY_COLS: LibCol[] = ['loc', 'orient', 'type', 'appr', 'x', 'z', 'r', 'vec', 'spin', 'max', 'cool', 'desc'];
 export const WEAR_COLS: LibCol[] = ['x', 'z'];
 
 /** Facteur unité d'affichage → mm. */
@@ -53,7 +54,8 @@ export function switchLibMode(m: Machine) {
 export function libSelect(m: Machine, row: number, col: LibCol) {
   const lib = m.state.lib;
   if (!lib) return;
-  m.update({ lib: { ...lib, row, col, input: lib.sub === 'xdiam' ? lib.input : '', escArmed: false } });
+  const keep = lib.sub === 'xdiam' || lib.sub === 'zref';
+  m.update({ lib: { ...lib, row, col, input: keep ? lib.input : '', escArmed: false } });
 }
 
 /** Flèches du clavier : déplacer le curseur. */
@@ -90,6 +92,7 @@ export function libEnter(m: Machine) {
   if (!lib) return;
   const text = lib.input.trim().replace(',', '.');
   if (lib.sub === 'xdiam') return setXDiam(m);
+  if (lib.sub === 'zref') return setZRef(m);
   if (!text) return;
   const row = lib.draft.rows[lib.row];
 
@@ -103,11 +106,16 @@ export function libEnter(m: Machine) {
     if (!Number.isInteger(v) || v < 1 || v > 99) return void m.msg('Tool Loc : numéro d\'outil de 01 à 99. [manuel p. 4-1]', 'help');
     return patchRow(m, lib.row, { loc: v });
   }
+  if (lib.col === 'max') {
+    if (!Number.isInteger(v) || v < 0 || v > 99999) return void m.msg('Max Spin : vitesse maxi en tr/min (0 = celle de l\'écran de réglage). [manuel p. 4-2]', 'help');
+    return patchRow(m, lib.row, { maxSpin: v });
+  }
   if (lib.col === 'vec') {
     if (!Number.isInteger(v) || v < 0 || v > 8) return void m.msg('Nose Vector : de 1 à 8 (0 = non renseigné). [manuel p. 4-7]', 'help');
     return patchRow(m, lib.row, { noseVector: v });
   }
   const field = numField(lib.mode, lib.col);
+  if (lib.col === 'appr') return void approachHelp(m);
   if (!field) return void m.msg('Ce champ se change avec la barre d\'espace (ou en le touchant).', 'help');
   const mm = v * unit(m);
   const old = row[field] as number;
@@ -125,7 +133,32 @@ export function libCycle(m: Machine) {
   } else if (lib.col === 'type') {
     const list = TOOL_TYPES[row.orient];
     patchRow(m, lib.row, { type: list[(list.indexOf(row.type) + 1) % list.length] });
+  } else if (lib.col === 'spin') {
+    // Spin Dir : off, horaire, anti-horaire (manuel p. 4-2).
+    const list: ToolRow['spinDir'][] = ['Off', 'CW', 'CCW'];
+    patchRow(m, lib.row, { spinDir: list[(list.indexOf(row.spinDir) + 1) % 3] });
+  } else if (lib.col === 'cool') {
+    // Coolant : off, flood, mist (manuel p. 4-2).
+    const list: ToolRow['coolant'][] = ['Off', 'Flood', 'Mist'];
+    patchRow(m, lib.row, { coolant: list[(list.indexOf(row.coolant) + 1) % 3] });
+  } else if (lib.col === 'appr') {
+    approachHelp(m);
   }
+}
+
+/** Approach n'est modifiable que sur un tour à outils en peigne (manuel p. 4-2 et 4-6, étape 4). */
+function approachHelp(m: Machine) {
+  m.msg('Approach : verrouillé sur ce tour (pas un tour à outils en peigne). Il suit la position de la tourelle (Réglages). [manuel p. 4-2, « Approach (from) »]', 'help');
+}
+
+/** Libellé de la colonne Approach : même valeur pour tous les outils, selon la tourelle (manuel p. 4-2). */
+export function approachLabel(m: Machine): string {
+  return m.settings.turret === 'front' ? 'Front' : 'Rear';
+}
+
+/** Colonnes où F5 à F8 (petites corrections) et F1 (X Diam / Z Ref) sont proposés (manuel p. 4-2 et 4-3). */
+export function isNudgeCol(col: LibCol): boolean {
+  return col === 'x' || col === 'z' || col === 'r';
 }
 
 /** F4 Abs/Inc (p. 4-3). */
@@ -175,30 +208,57 @@ export function libF1(m: Machine) {
   if (!lib || lib.mode !== 'geometry') return;
   if (lib.col === 'x') {
     m.update({ lib: { ...lib, sub: 'xdiam', input: '' } });
-    m.msg('Establish the X Diameter : tapez le diamètre mesuré, puis Entrée ou F10. [manuel p. 4-8, étape 4]', 'help');
+    m.msg('Establish the X Diameter : tapez le diamètre mesuré, puis F10 Save (ou Entrée). Pour un foret ou un taraud, tapez 0. [manuel p. 4-8, étape 4 ; p. 4-12]', 'help');
     return;
   }
   if (lib.col === 'z') {
     if (!requireHomed(m)) return;
-    const zRef = round4(m.state.pos.z);
-    m.update({ lib: { ...lib, draft: { ...lib.draft, zRef }, dirty: true } });
-    m.msg('Z reference set : F10 Save pour l\'accepter, puis F2 ► F6 pour mesurer le Z de cet outil (il doit donner 0). [manuel p. 4-13 et 4-14]', 'help');
+    // La fenêtre propose la position Z actuelle (en coordonnées machine) ; F10 Save l'accepte (p. 4-13, étape 3).
+    const here = (m.state.pos.z - m.settings.zMax) / unit(m);
+    m.update({ lib: { ...lib, sub: 'zref', input: lib.incremental ? '' : String(round4(here)) } });
+    m.msg('Establish the Z Reference : la position Z actuelle est proposée. F10 Save pour l\'accepter. [manuel p. 4-13, étape 3]', 'help');
     return;
   }
   m.msg('F1 : placez le curseur dans la colonne X Offset (X Diam) ou Z Offset (Z Ref). [manuel p. 4-2]', 'help');
 }
 
-/** Valide le diamètre de mesure saisi (sous-menu de F1 X Diam). */
+/**
+ * Valide le diamètre de mesure saisi (fenêtre de F1 X Diam). 0 est permis : c'est l'axe de broche,
+ * utilisé pour les forets, forets à centrer et tarauds (manuel p. 4-12). En mode Incremental, la valeur
+ * tapée s'ajoute au diamètre actuel (manuel p. 4-2, « Entry Mode »).
+ */
 export function setXDiam(m: Machine) {
   const lib = m.state.lib;
   if (!lib) return;
   const v = Number(lib.input.trim().replace(',', '.'));
-  if (!Number.isFinite(v) || v <= 0) {
-    m.msg('Tapez le diamètre mesuré au pied à coulisse (touchez la pièce dans la vue du tour pour le mesurer).', 'help');
+  const old = lib.draft.xDiam ?? 0;
+  const xDiam = round4(lib.incremental ? old + v * unit(m) : v * unit(m));
+  if (!lib.input.trim() || !Number.isFinite(v) || xDiam < 0) {
+    m.msg('Tapez le diamètre mesuré au pied à coulisse (touchez la pièce dans la vue du tour pour le mesurer), ou 0 pour un foret.', 'help');
     return;
   }
-  m.update({ lib: { ...lib, draft: { ...lib.draft, xDiam: round4(v * unit(m)) }, sub: null, input: '', dirty: true } });
-  m.msg('X measurement diameter set. Mesurez maintenant l\'outil : F2 Measure ► F5 X, sans bouger X. [manuel p. 4-9, étape 5]', 'help');
+  m.update({ lib: { ...lib, draft: { ...lib.draft, xDiam }, sub: null, input: '', dirty: true } });
+  m.msg(
+    xDiam === 0
+      ? 'X measurement diameter = 0 (axe de broche). Centrez l\'outil au comparateur (lecture affichée sous la table), puis F2 ► F5. [manuel p. 4-12, étapes 1 à 3]'
+      : 'X measurement diameter set. Mesurez maintenant l\'outil : F2 Measure ► F5 X, sans bouger X. [manuel p. 4-9, étape 5]',
+    'help',
+  );
+}
+
+/** Valide la référence Z (fenêtre de F1 Z Ref), saisie en coordonnées machine (manuel p. 4-2 et 4-13). */
+export function setZRef(m: Machine) {
+  const lib = m.state.lib;
+  if (!lib) return;
+  const v = Number(lib.input.trim().replace(',', '.'));
+  if (!lib.input.trim() || !Number.isFinite(v)) {
+    m.msg('Tapez la position Z de référence, ou gardez la valeur proposée, puis F10 Save.', 'help');
+    return;
+  }
+  const old = lib.draft.zRef ?? m.settings.zMax;
+  const zRef = round4(lib.incremental ? old + v * unit(m) : m.settings.zMax + v * unit(m));
+  m.update({ lib: { ...lib, draft: { ...lib.draft, zRef }, sub: null, input: '', dirty: true } });
+  m.msg('Z reference set. F2 ► F6 pour mesurer le Z de cet outil (il doit donner 0), puis F10 Save. [manuel p. 4-14, étape 4]', 'help');
 }
 
 /** F2 ► F5 (X) ou F6 (Z) : mesure du correcteur de l'outil à la position actuelle (p. 4-9, 4-14). */
@@ -244,6 +304,7 @@ export function libSave(m: Machine) {
   const lib = m.state.lib;
   if (!lib) return;
   if (lib.sub === 'xdiam') return setXDiam(m);
+  if (lib.sub === 'zref') return setZRef(m);
   m.update({ library: structuredClone(lib.draft), lib: { ...lib, dirty: false, escArmed: false } });
   m.saveSetup();
   m.msg('Tool library saved');
