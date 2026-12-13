@@ -8,7 +8,7 @@
  *    la pointe de l'outil k est en pos + géométrie(k) (voir tools.ts).
  *  - Z = 0 sur la face du mandrin, Z+ vers la droite (vers la contre-pointe).
  */
-import { DEFAULT_SETTINGS, jogIncrementMm, MM_PER_IN, Range, Settings } from './settings';
+import { DEFAULT_SETTINGS, jogIncrementMm, MM_PER_IN, Range, saveSettings, Settings } from './settings';
 import { blankLibrary, physicalTool, PhysicalTool, presetLibrary, ToolLibrary, totalOffset } from './tools';
 import { cut, holderHits, markThread, newStock, Stock } from './stock';
 import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
@@ -100,8 +100,13 @@ export interface PartZeroEdit {
   tool: string;
   setAll: boolean;
   field: 'position' | 'tool';
-  /** Affichage du tableau des repères (F9 WCS). */
-  table: boolean;
+  /**
+   * F9 WCS Table (menu WCS Configuration, p. 5-6 à 5-9) : false = écran Part Zero ; sinon la page affichée :
+   * F1 points de retour, F2 origines des repères, F3 enveloppe de travail.
+   */
+  table: false | 'returns' | 'origins' | 'envelope';
+  /** Valeurs tapées dans les pages F1 et F3, pas encore enregistrées (F10 Save). Clé = cellule. */
+  draft?: Record<string, string>;
 }
 
 /**
@@ -234,6 +239,14 @@ export interface MachineState {
   activeWcs: number;
   /** Décalage posé par G50 X/Z. */
   shift: Pos;
+  /** Décalage local G52 (mm, X en diamètre), commun à tous les repères (manuel p. 11-10). */
+  local: Pos;
+  /** Points de retour 1 à 4, coordonnées machine, X en rayon (manuel p. 5-6). */
+  returns: Pos[];
+  /** Enveloppe de travail G22, coordonnées machine, X en rayon (manuel p. 5-9). */
+  envelope: { plus: Pos; minus: Pos };
+  /** M108 / M109 : corrections d'avance et de broche actives (manuel p. 12-9). */
+  overrides: { feed: boolean; spindle: boolean };
   /** Outil en place (poste de tourelle) et correcteur actif. */
   toolNum: number;
   offsetNum: number;
@@ -309,6 +322,10 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: Setup
     wcs: setup.wcs,
     activeWcs: setup.activeWcs,
     shift: { x: 0, z: 0 },
+    local: { x: 0, z: 0 },
+    returns: setup.returns,
+    envelope: setup.envelope,
+    overrides: { feed: true, spindle: true },
     toolNum: setup.toolNum,
     offsetNum: setup.offsetNum,
     modal: defaultModal(settings.units),
@@ -373,6 +390,8 @@ export class Machine {
   private mainLine = -1;
   /** Valeurs modales des cycles en MDI (G71 U R, G74 R…), gardées d'une ligne à l'autre. */
   private mdiCycle: CycleModal | undefined;
+  /** En MDI, gardés d'une ligne à l'autre : point intermédiaire G28/G30 (pour G29), G22 actif, M29. */
+  private mdiExtra: Pick<ProgState, 'mid' | 'envelope' | 'tapLeft'> = {};
 
   constructor(settings: Settings = DEFAULT_SETTINGS, storage: Storage | undefined = globalThis.localStorage) {
     this.settings = settings;
@@ -427,7 +446,7 @@ export class Machine {
   /** Enregistre la table d'outils, les origines et l'outil en place (manuel p. 5-8). */
   saveSetup() {
     const s = this.state;
-    saveSetup({ library: s.library, wcs: s.wcs, activeWcs: s.activeWcs, toolNum: s.toolNum, offsetNum: s.offsetNum }, this.storage);
+    saveSetup({ library: s.library, wcs: s.wcs, activeWcs: s.activeWcs, toolNum: s.toolNum, offsetNum: s.offsetNum, returns: s.returns, envelope: s.envelope }, this.storage);
   }
 
   // ---------- messages ----------
@@ -472,7 +491,16 @@ export class Machine {
     const s = this.state;
     const w = s.wcs[s.activeWcs];
     const o = this.activeOffset();
-    return { x: w.x + s.shift.x + o.x, z: w.z + s.shift.z + o.z };
+    return { x: w.x + s.shift.x + s.local.x + o.x, z: w.z + s.shift.z + s.local.z + o.z };
+  }
+  /** Origine machine en coordonnées du chariot (0 des positions G53, des points de retour et de G22). */
+  machineHome(): Pos {
+    return { x: this.settings.xMaxDia, z: this.settings.zMax };
+  }
+  /** Coordonnées machine (X en rayon, comme l'écran WCS p. 5-6) → coordonnées du chariot (X en diamètre). */
+  fromMachine(p: Pos): Pos {
+    const h = this.machineHome();
+    return { x: h.x + 2 * p.x, z: h.z + p.z };
   }
   /** Libellé du mot T actif, ex. T0101. */
   toolLabel(): string {
@@ -495,7 +523,9 @@ export class Machine {
         rpm = dUnit > 1e-3 ? (sp.commandedS * k) / (Math.PI * dUnit) : Infinity;
         if (this.state.modal.maxRpm > 0) rpm = Math.min(rpm, this.state.modal.maxRpm);
       }
-      return clamp((rpm * sp.autoOverride) / 100, r.min, r.max);
+      // M109/2 : correction de broche bloquée à 100 % (manuel p. 12-9).
+      const ov = this.state.overrides.spindle ? sp.autoOverride : 100;
+      return clamp((rpm * ov) / 100, r.min, r.max);
     }
     return clamp((sp.manualPct / 100) * r.max, r.min, r.max);
   }
@@ -746,13 +776,14 @@ export class Machine {
     }
     if (this.busy) return;
     const st = this.settings;
-    // Retour au point G28 (origine machine) : X d'abord pour dégager l'outil, puis Z.
+    // Retour au point G28 = point de retour n° 1 (manuel p. 5-6 et 11-5) : X d'abord pour dégager l'outil, puis Z.
+    const g28 = this.fromMachine(s.returns[0]);
     this.set({
       held: null,
       crash: false,
       moves: [
-        { kind: 'rapid', x: st.xMaxDia, rate: st.rapidRate },
-        { kind: 'rapid', z: st.zMax, rate: st.rapidRate },
+        { kind: 'rapid', x: g28.x, rate: st.rapidRate },
+        { kind: 'rapid', z: g28.z, rate: st.rapidRate },
       ],
     });
     this.msg('Tool check: moving to G28 position');
@@ -958,12 +989,20 @@ export class Machine {
 
   /** Ce que l'interpréteur doit savoir de la machine. */
   gcodeContext(): Context {
-    return { settings: this.settings, library: this.state.library, wcs: this.state.wcs, home: { x: this.settings.xMaxDia, z: this.settings.zMax } };
+    const s = this.state;
+    return {
+      settings: this.settings, library: s.library, wcs: s.wcs, home: this.machineHome(),
+      returns: s.returns.map((p) => this.fromMachine(p)),
+      envelope: { plus: this.fromMachine(s.envelope.plus), minus: this.fromMachine(s.envelope.minus) },
+    };
   }
   /** État de départ de l'interpréteur : position de fin de file, modaux, outil, repère. */
   progState(): ProgState {
     const s = this.state;
-    return { pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift }, cycle: this.mdiCycle };
+    return {
+      pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift }, cycle: this.mdiCycle,
+      local: { ...s.local }, ...this.mdiExtra,
+    };
   }
 
   /**
@@ -983,6 +1022,7 @@ export class Machine {
     }
     interp.warnings.forEach((w) => this.msg(w, 'warn'));
     this.mdiCycle = interp.st.cycle;
+    this.mdiExtra = { mid: interp.st.mid, envelope: interp.st.envelope, tapLeft: interp.st.tapLeft };
     // M98/M99 n'ont de sens que dans un programme (manuel p. 12-7).
     if (interp.flow?.kind === 'call' || interp.flow?.kind === 'return') {
       this.msg('M98 / M99 : appel et retour de sous-programme, seulement dans un programme (F2 Load Job). [manuel p. 12-7]', 'warn');
@@ -1065,12 +1105,56 @@ export class Machine {
         }
         break;
       case 'end':
+        if (a.restart) {
+          // M102 : le programme repart du début sans attendre CYCLE START (manuel p. 12-8).
+          this.msg('Program restart (M102)');
+          if (this.jobRunning) {
+            this.finishJob();
+            this.startJob(0);
+          }
+          break;
+        }
         this.msg('Program end (M02/M30)');
         if (this.jobRunning) this.finishJob();
         break;
       case 'comment':
         this.msg(a.text);
         break;
+      case 'offsetRow': {
+        // G10 P1-P99 : la table d'outils est modifiée et enregistrée (manuel p. 11-5).
+        const rows = s.library.rows.map((r, i) => (i === a.row - 1 ? { ...r, ...a.patch } : r));
+        this.set({ library: { ...s.library, rows } });
+        this.saveSetup();
+        this.msg(`G10 : correcteur ${a.row} modifié dans la table d'outils. [manuel p. 11-5]`);
+        break;
+      }
+      case 'param':
+        // G10 P1000+n : paramètre machine des cycles, enregistré avec les réglages (manuel p. 11-5, chap. 14).
+        this.settings = { ...this.settings, cycles: { ...this.settings.cycles, [a.key]: a.value } };
+        saveSettings(this.settings, this.storage);
+        this.msg(`G10 : paramètre machine modifié (${a.key} = ${a.value}). [manuel p. 11-5]`);
+        break;
+      case 'envelope': {
+        // G22 avec limites : gardées dans l'écran F3 Work Envelope (manuel p. 5-9).
+        const h = this.machineHome();
+        const toM = (p: Pos): Pos => ({ x: (p.x - h.x) / 2, z: p.z - h.z });
+        this.set({ envelope: { plus: toM(a.plus), minus: toM(a.minus) } });
+        this.saveSetup();
+        break;
+      }
+      case 'local':
+        this.set({ local: a.local });
+        break;
+      case 'overrides': {
+        const ov = { ...s.overrides };
+        if (a.feed !== undefined) ov.feed = a.feed;
+        if (a.spindle !== undefined) ov.spindle = a.spindle;
+        this.set({ overrides: ov });
+        if (!ov.feed || !ov.spindle) this.msg(`M109 : ${!ov.feed ? 'correction d\'avance' : ''}${!ov.feed && !ov.spindle ? ' et ' : ''}${!ov.spindle ? 'correction de broche' : ''} sans effet (100 %) jusqu'à M108. [manuel p. 12-9]`, 'help');
+        break;
+      }
+      case 'graphColor':
+        break; // M1000-M1015 : seulement pour F8 Graph (manuel p. 12-16)
     }
   }
 
@@ -1155,6 +1239,9 @@ export class Machine {
       shift: { ...s.shift },
       // Les valeurs modales des cycles repartent des paramètres machine à chaque programme (p. 11-21).
       cycle: defaultCycle(this.settings.cycles),
+      // G52, G22, M29 : remis à zéro au début de chaque programme (choix du simulateur, comme une remise à zéro).
+      local: { x: 0, z: 0 },
+      comp: null,
     };
   }
 
@@ -1210,7 +1297,9 @@ export class Machine {
       }
       const useLast = j.doLastToolChange;
       prog = { ...r.state, pos: this.pendingPos(), tool: useLast ? r.state.tool : s.toolNum, offset: useLast ? r.state.offset : s.offsetNum };
-      restore.push({ type: 'modal', modal: { ...prog.modal } }, { type: 'shift', shift: { ...prog.shift } });
+      restore.push({ type: 'modal', modal: { ...prog.modal } }, { type: 'shift', shift: { ...prog.shift } }, { type: 'local', local: { ...(prog.local ?? { x: 0, z: 0 }) } });
+      // Reprise au milieu d'un passage compensé : la compensation repart au mouvement suivant (choix du simulateur).
+      if (prog.comp) prog.comp = { ...prog.comp, phase: 'start' };
       if (useLast && (prog.tool !== s.toolNum || prog.offset !== s.offsetNum)) restore.push({ type: 'tool', tool: prog.tool, offset: prog.offset });
       if (r.snapshot.range !== s.spindle.range && this.settings.rangeSelect === 'mcode') restore.push({ type: 'range', range: r.snapshot.range });
       if (r.snapshot.s > 0) restore.push({ type: 'speed', s: r.snapshot.s, css: prog.modal.css });
@@ -1218,7 +1307,7 @@ export class Machine {
       if (r.snapshot.coolant.flood) restore.push({ type: 'coolant', what: 'flood' });
       if (r.snapshot.coolant.mist) restore.push({ type: 'coolant', what: 'mist' });
     } else {
-      restore.push({ type: 'modal', modal: { ...prog.modal } });
+      restore.push({ type: 'modal', modal: { ...prog.modal } }, { type: 'local', local: { x: 0, z: 0 } });
     }
     this.jobProg = prog;
     this.runner = new ProgramRunner(j.lines, line, j.skips, this.loadSub);
@@ -1315,6 +1404,9 @@ export class Machine {
     this.set({
       job: { ...this.state.job, status: 'armed', next: 0, current: -1, stepped: false, blockWait: false, resumeLine: null },
       prompt: 'Press CYCLE START to start job',
+      // Le manuel ne dit pas si M109 survit à la fin du programme (p. 12-9) : le simulateur rend les
+      // potentiomètres actifs pour ne pas laisser un débutant bloqué. [choix du simulateur]
+      overrides: { feed: true, spindle: true },
     });
     this.msg('Job finished');
   }
@@ -1329,7 +1421,8 @@ export class Machine {
     this.runner = null;
     // Reprise sur la ligne du programme principal (l'appel M98 si l'arrêt a eu lieu dans un sous-programme).
     const resumeLine = resumable && j.status === 'running' && j.current >= 0 ? Math.max(0, this.mainLine) : null;
-    this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine } });
+    // Comme en fin de job : potentiomètres réactivés après un arrêt (M109, p. 12-9). [choix du simulateur]
+    this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine }, overrides: { feed: true, spindle: true } });
   }
 
   // ---------- écran ----------
@@ -1416,6 +1509,7 @@ export class Machine {
       // Avance par tour (G99) = F × vitesse réelle de broche ; par minute (G98) = F (manuel p. 11-27).
       const base = m.feed.perRev ? m.feed.value * this.state.spindle.actualRpm : m.feed.value;
       if (m.sync) return base; // filetage / taraudage : correction d'avance sans effet (p. 2-2)
+      if (!this.state.overrides.feed) return base; // M109/1 (p. 12-9)
       return (base * this.state.feedOverride) / 100;
     }
     // G0 : la correction d'avance n'agit pas sur les rapides (manuel p. 11-2, « CAUTION »),

@@ -90,8 +90,30 @@ Relecture du manuel faite avant de coder, avec les écarts relevés : [docs/rele
 | Filet dessiné en dents dans la vue (le profil ne peut pas montrer l'hélice) | choix du simulateur |
 
 Choix du simulateur, à confirmer sur la vraie machine : après G71/G72/G73 le programme reprend après le bloc Q ;
-R de G83 = cote Z absolue du plan de dégagement ; incrément de plongée de G75 en rayon ; taraudage à droite seulement
-(M29 non simulé) ; un T dans un profil est refusé.
+R de G83 = cote Z absolue du plan de dégagement ; incrément de plongée de G75 en rayon ; taraudage à gauche avec M29
+(ajouté en phase 5a) ; un T dans un profil est refusé.
+
+## Ce qu'ajoute la phase 5a : G-code niveau 3
+
+Bilan et relecture du manuel faits avant de coder : [docs/bilan-phase5.md](docs/bilan-phase5.md).
+Pas de vue 3D ni d'options payantes pour l'instant (décision du 13/12/2026).
+
+| Fonction | Source |
+|---|---|
+| G41 / G42 / G40 : compensation du rayon de bec (Nose Radius et Nose Vector de la table d'outils), mise en route avant le point de départ de la coupe, angles extérieurs arrondis | manuel p. 11-7 à 11-9, p. 4-7 et 4-16 |
+| Messages 601 (pas de compensation en MDI), 603, 605 (pas de cycle pendant la compensation), 606, 608, 328 | manuel chap. 15 |
+| Bec rond simulé dans l'enlèvement de matière : sans G41/G42, un cône ou un arc garde un peu de matière | manuel p. 11-7 |
+| G10 : changer une ligne de la table d'outils (P1-P99) ou un paramètre des cycles (P1000 + n) depuis le programme | manuel p. 11-5 |
+| G22 / G23 : enveloppe de travail ; F9 ► F3 Work Envelope pour la régler | manuel p. 11-5, 5-9 |
+| G28, G30 P1-P4, G29 : points de retour par un point intermédiaire ; F9 ► F1 Return Points pour les régler | manuel p. 11-5, 11-6, 5-8 |
+| G52 : décalage local de tous les repères | manuel p. 11-10 |
+| M29 P1 : taraudage à gauche avec G84 | manuel p. 12-4 |
+| M102 : fin et redémarrage du programme ; M108 / M109 : réactiver / bloquer les potentiomètres | manuel p. 12-8, 12-9 |
+| M1000 à M1015 : couleur des avances dans F8 Graph (seuls sur leur ligne) | manuel p. 12-16 |
+| Exercice 6 : la pièce de l'exercice 2 finie avec G42, cône à la cote | plan du simulateur |
+
+Choix du simulateur, à confirmer sur la vraie machine : un arc compensé est suivi par petites cordes ; les
+potentiomètres bloqués par M109 sont réactivés en fin ou arrêt de programme ; G22 lit X et I en diamètre.
 
 ## Réglages
 

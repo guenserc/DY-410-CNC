@@ -56,14 +56,14 @@ M30                  ; fin de programme
 
 /**
  * Exemple 2 : ébauche à l'outil 1 puis finition d'un profil (chanfrein, congé G02) à l'outil 2,
- * en vitesse de coupe constante G96 bornée par G50 S (manuel p. 11-9 et 11-27).
+ * en vitesse de coupe constante G96 bornée par G50 S (manuel p. 11-10 et 11-27).
  */
 const EX_PROFIL = `: Exemple 2 - ebauche puis finition d'un profil (brut D50)
 G21 G99 G40
 G28
 : Ebauche, outil 1
 T0101
-G50 S2500            ; vitesse maxi en G96 (manuel p. 11-9)
+G50 S2500            ; vitesse maxi en G96 (manuel p. 11-10)
 G96 S180 M3          ; vitesse de coupe constante 180 m/min
 M8
 G0 X52 Z2

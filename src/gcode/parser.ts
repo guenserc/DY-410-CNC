@@ -15,6 +15,11 @@ export interface Word {
   value: number;
   /** Texte d'origine, pour les messages (ex. « G01 »). */
   raw: string;
+  /**
+   * Arguments « /… » qui suivent un code M : M109/1/2 (p. 12-9), M94/5/6 (p. 12-6), M91/Z (p. 12-5).
+   * Chaque argument est un nombre ou une lettre d'axe, en majuscules.
+   */
+  slash?: string[];
 }
 
 export interface ParsedLine {
@@ -72,10 +77,21 @@ export function parseLine(text: string): ParsedLine {
     let j = i + 1;
     while (code[j] === ' ' || code[j] === '\t') j++;
     j += m[0].length;
-    words.push({ letter: c, value: Number(m[0]), raw: c + m[0] });
+    const word: Word = { letter: c, value: Number(m[0]), raw: c + m[0] };
+    words.push(word);
     i = j;
-    if (code[i] === '/') {
-      throw new GcodeError(509, 'Option not available', `La forme « ${c}…/… » (paramètres PLC ou d'axe) n'est pas simulée. [manuel chap. 12]`);
+    // Arguments « /… » d'un code M (M109/1/2, M91/Z : manuel chap. 12). Ailleurs, « / » n'est pas permis.
+    while (code[i] === ' ' && code.slice(i).trimStart().startsWith('/')) i++;
+    while (code[i] === '/') {
+      if (c !== 'M') {
+        throw new GcodeError(501, 'Invalid character on line', `« / » après ${c} : seuls les codes M prennent des arguments « / » (ex. M109/1/2). [manuel chap. 12]`);
+      }
+      const a = /^\/\s*([A-Z]|[+-]?(\d+\.?\d*|\.\d+))/.exec(code.slice(i));
+      if (!a) throw new GcodeError(504, 'Invalid parameter on line', `Argument « / » sans valeur après ${word.raw}. [manuel chap. 12]`);
+      (word.slash ??= []).push(a[1]);
+      word.raw += '/' + a[1];
+      i += a[0].length;
+      while (code[i] === ' ' && code.slice(i).trimStart().startsWith('/')) i++;
     }
   }
   return { words };

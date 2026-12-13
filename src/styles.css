@@ -403,3 +403,15 @@ span.g-feed { color: #5fd3ff; }
   background: #0f3a70; color: #fff; border-radius: 10px; padding: 12px 16px; font-size: 15px; line-height: 1.4;
   box-shadow: 0 6px 20px #0008; z-index: 5;
 }
+
+/* Cellules modifiables du menu WCS Configuration (points de retour, enveloppe G22). */
+.cell-input {
+  width: 7.5em;
+  font: inherit;
+  text-align: right;
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  padding: 2px 4px;
+}

@@ -1,7 +1,7 @@
 /**
  * Fenêtres de réglage affichées dans la zone utilisateur de l'écran :
  *  - table d'outils et usure (manuel chap. 4, p. 4-1 à 4-4) ;
- *  - origine pièce et tableau des repères (manuel chap. 5, p. 5-1 à 5-7) ;
+ *  - origine pièce et menu WCS Configuration : points de retour, repères, enveloppe (manuel chap. 5, p. 5-1 à 5-9) ;
  *  - MDI (manuel p. 3-2).
  * Les libellés restent en anglais comme sur la commande ; les aides sont en français.
  * Saisie : clavier PC ou clavier virtuel de la tablette (champ texte natif).
@@ -39,12 +39,12 @@ const COL_TITLES: Record<LibCol, string> = {
 
 /**
  * Schéma d'aide des Nose Vectors, en haut à droite de l'écran réel (manuel p. 4-2, 4-6 et 4-7) :
- * les 8 directions de la p. 11-9 autour d'un point, les vecteurs suggérés en vert, le vecteur choisi
+ * les 8 directions des p. 11-8 et 11-9 autour d'un point, les vecteurs suggérés en vert, le vecteur choisi
  * entouré s'il est suggéré, barré sinon.
  */
 function NoseVectorHelp({ orient, type, value }: { orient: Parameters<typeof suggestedVectors>[0]; type: string; value: number }) {
   const sug = suggestedVectors(orient, type);
-  // Direction de chaque vecteur dans le repère Z vers la droite, X+ vers le haut (manuel p. 11-9).
+  // Direction de chaque vecteur dans le repère Z vers la droite, X+ vers le haut (manuel p. 11-8 et 11-9).
   const dir: Record<number, [number, number]> = { 1: [1, 1], 2: [-1, 1], 3: [-1, -1], 4: [1, -1], 5: [1, 0], 6: [0, 1], 7: [-1, 0], 8: [0, -1] };
   const c = { x: 70, y: 52 };
   return (
@@ -223,6 +223,76 @@ export function ToolLibraryView({ m }: { m: Machine }) {
   );
 }
 
+// ===================== Menu WCS Configuration : points de retour et enveloppe =====================
+
+/**
+ * Pages F1 Reference Return Points (p. 5-6) et F3 Work Envelope (p. 5-9) : valeurs en coordonnées machine,
+ * X en rayon. Disposition reprise de la capture p. 5-6 : une ligne par axe (Z puis X), une colonne par point.
+ */
+function WcsConfigEdit({ m }: { m: Machine }) {
+  const s = useMachine(m);
+  const pz = s.pz;
+  const draft = pz.draft ?? {};
+  const cell = (key: string, mm: number) => (
+    <input
+      className="cell-input"
+      inputMode="decimal"
+      value={draft[key] ?? fmtLen(m, mm)}
+      onChange={(e) => S.pzDraft(m, key, e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') S.pzSaveTable(m);
+      }}
+    />
+  );
+  if (pz.table === 'returns') {
+    return (
+      <div className="setup-win">
+        <div className="hb-title">WCS Configuration · Reference Return Points</div>
+        <table className="tool-table">
+          <thead>
+            <tr><th>Axis</th><th>Return #1 (G28)</th><th>Return #2 (G30)</th><th>Return #3 (G30 P3)</th><th>Return #4 (G30 P4)</th></tr>
+          </thead>
+          <tbody>
+            {(['z', 'x'] as const).map((axis) => (
+              <tr key={axis}>
+                <th>{axis.toUpperCase()}</th>
+                {s.returns.map((p, i) => <td key={i}>{cell(S.returnKey(i, axis), p[axis])}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="dim small">
+          Coordonnées machine (0 = origine machine), X en rayon. Le point n° 1 est la position de TOOL CHECK et de changement
+          d'outil (G28). F10 Save. [manuel p. 5-6, 11-5, 11-6]
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="setup-win">
+      <div className="hb-title">WCS Configuration · Work Envelope (G22)</div>
+      <table className="tool-table">
+        <thead>
+          <tr><th>Axis</th><th>+ limit</th><th>− limit</th></tr>
+        </thead>
+        <tbody>
+          {(['z', 'x'] as const).map((axis) => (
+            <tr key={axis}>
+              <th>{axis.toUpperCase()}</th>
+              <td>{cell(S.envelopeKey('plus', axis), s.envelope.plus[axis])}</td>
+              <td>{cell(S.envelopeKey('minus', axis), s.envelope.minus[axis])}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="dim small">
+        Limites de G22 en coordonnées machine, X en rayon. Un G22 avec des valeurs les remplace ; G22 seul les reprend. Elles
+        ne s'appliquent qu'aux mouvements programmés, pas au jog. F10 Save. [manuel p. 5-9, 11-5]
+      </div>
+    </div>
+  );
+}
+
 // ===================== Origine pièce =====================
 
 export function PartZeroView({ m }: { m: Machine }) {
@@ -231,6 +301,7 @@ export function PartZeroView({ m }: { m: Machine }) {
   const pos = useRef<HTMLInputElement>(null);
   useAutoFocus(pos, [pz.axis]);
 
+  if (pz.table === 'returns' || pz.table === 'envelope') return <WcsConfigEdit m={m} />;
   if (pz.table) {
     // Tableau des repères en coordonnées machine, X en rayon (manuel p. 5-6 et 5-7).
     return (

@@ -122,7 +122,7 @@ const PRESET_VECTORS: Record<ToolShape, number> = { turning: 3, finishing: 3, gr
 /**
  * Nose Vectors suggérés par le schéma d'aide selon Tool Orient et Tool Type (manuel p. 4-6 et 4-7).
  * Le manuel ne donne qu'un exemple : OD + Turn = 3, 8, 4 (p. 4-6). Les autres cas sont déduits des
- * directions de la p. 11-9 (1 = Z+X+, 2 = Z−X+, 3 = Z−X−, 4 = Z+X−, 5 = Z+, 6 = X+, 7 = Z−, 8 = X−) :
+ * directions des p. 11-8 et 11-9 (1 = Z+X+, 2 = Z−X+, 3 = Z−X−, 4 = Z+X−, 5 = Z+, 6 = X+, 7 = Z−, 8 = X−) :
  * hypothèse du simulateur, à comparer avec l'écran réel.
  */
 export function suggestedVectors(orient: ToolOrient, type: string): number[] {

@@ -416,7 +416,7 @@ export function g76(start: P, end: P, o: ThreadOptions): Step[] {
  *  - G84 : taraudage synchronisé, broche inversée au fond puis remise dans son sens ;
  *  - G85 : alésage, aller et retour à l'avance de travail.
  */
-export function holeCycle(kind: 83 | 84 | 85, start: P, o: { r: number; rPlane: number; zEnd: number; peck: number; clearance: number; tapLead: number }): Step[] {
+export function holeCycle(kind: 83 | 84 | 85, start: P, o: { r: number; rPlane: number; zEnd: number; peck: number; clearance: number; tapLead: number; leftHand?: boolean }): Step[] {
   const zdir = sign(o.zEnd - o.rPlane) || -1;
   const steps: Step[] = [];
   if (Math.abs(o.r - start.r) > EPS) steps.push({ k: 'rapid', p: { z: start.z, r: o.r } });
@@ -434,10 +434,13 @@ export function holeCycle(kind: 83 | 84 | 85, start: P, o: { r: number; rPlane: 
     }
   } else if (kind === 84) {
     const feed = { perRev: true, value: o.tapLead };
+    // Taraud à droite : broche horaire à l'aller ; à gauche (M29 P1, p. 12-4) : anti-horaire. Inversion au fond.
+    const out = o.leftHand ? 'ccw' : 'cw';
+    const back = o.leftHand ? 'cw' : 'ccw';
     steps.push({ k: 'feed', p: { z: o.zEnd, r: o.r }, feed, sync: true });
-    steps.push({ k: 'spindle', dir: 'ccw' });
+    steps.push({ k: 'spindle', dir: back });
     steps.push({ k: 'feed', p: { z: o.rPlane, r: o.r }, feed, sync: true });
-    steps.push({ k: 'spindle', dir: 'cw' });
+    steps.push({ k: 'spindle', dir: out });
   } else {
     steps.push({ k: 'feed', p: { z: o.zEnd, r: o.r } });
     steps.push({ k: 'feed', p: { z: o.rPlane, r: o.r } });

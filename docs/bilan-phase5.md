@@ -101,6 +101,9 @@ n'est pas mergée.
 - Le point n° 1 est la position de TOOL CHECK et de changement d'outil (p. 5-6, p. 11-5). Le simulateur devra
   donc utiliser ce point, et plus l'origine machine, pour TOOL CHECK (p. 2-3, 6-2).
 - F2 Origins of WCS : déjà couvert par le tableau F9 actuel (p. 5-7).
+- **F3 Work Envelope** : limites + et − de G22, en coordonnées machine ; les valeurs d'un G22 y sont gardées, si bien
+  qu'un G22 suivant n'a pas besoin de les répéter. L'enveloppe ne vaut que pour les mouvements programmés, pas pour
+  le jog (p. 5-9).
 
 ### 5.4 Codes M (chap. 12)
 
@@ -157,8 +160,9 @@ actuel (`stock.ts`) suffit pour générer le volume (tour d'un profil autour de 
 1. **p. 11-5, G22** : les limites − sont données par « I et J », or un tour n'a pas de J (I = X, K = Z, p. 11-4).
    Proposition : accepter I (X−) et K (Z−), et J comme synonyme de K, avec un message d'aide. À vérifier sur la
    machine.
-2. **p. 11-5, G22** : les limites seraient « stockées dans le menu WCS sous F3 Work Envel. (voir chapitre 5) », mais
-   le chapitre 5 ne décrit que F1 Reference Return Points et F2 Origins (p. 5-6, 5-7).
+2. **p. 5-6 et 5-9** : la présentation du menu WCS annonce « 2 sections » (points de retour et repères, p. 5-6), mais
+   une 3e touche, F3 Work Envelope, est décrite plus loin, isolée en p. 5-9. (Une première version de ce bilan
+   disait à tort que le chapitre 5 ne la décrivait pas.)
 3. **p. 10-5** : la variable #4003 renvoie « 90 (abs) ou 91 (inc) », alors que sur ce tour G90 est un cycle de
    chariotage et G91 n'existe pas (l'incrémental passe par U/W, p. 10-3). Copie probable du manuel fraiseuse.
 4. **p. 10-8** : l'exemple « G90 X[#5041+1+7/32] ; move the Z axis … incrementally » vient lui aussi du manuel
@@ -169,6 +173,13 @@ actuel (`stock.ts`) suffit pour générer le volume (tour d'un profil autour de 
    C'est la même chose tant que le point n° 1 vaut l'origine machine ; le simulateur suivra p. 5-6 (point n° 1).
 7. **p. 8-1 et 9-1** : accès à Intercon par F5 CAM directement, ou par F5 CAM ► F1 ICN.
 8. **p. 6-5** : numéro de page imprimé « 5 » au lieu de « 6-5 » ; chap. 7 numéroté « 1, 2, 3 » au lieu de « 7-1… ».
+9. **Chap. 15, message 901 / p. 11-6** : le message dit que le P de G30 « doit valoir 1 ou 2 », alors que G30 accepte
+   P1 à P4 (p. 11-6). Le simulateur accepte P1 à P4.
+10. **Chap. 15, message 701 / p. 11-5** : le message exige R pour G10, alors que les exemples de la p. 11-5 changent un
+    correcteur sans R (X, Z seuls). Le simulateur exige R seulement pour un paramètre (P1000 + n).
+11. **p. 11-7 et chap. 15, message 605** : la p. 11-7 dit qu'il faut compenser dès qu'on coupe un angle ou un rayon, mais
+    le message 605 interdit les cycles (dont G70) pendant la compensation. Une finition compensée s'écrit donc en G1/G2/G3
+    (exercice 6).
 
 ## 7. Proposition de périmètre
 
@@ -198,7 +209,15 @@ maintenance du chap. 7.
 - Points de retour : n° 1 = origine machine (comportement actuel), n° 2 à 4 = 0 au départ.
 - Variables #150-#159 gardées dans le navigateur, comme les programmes.
 
-## 8. Questions ouvertes
+## 8. Avancement de la phase 5a (partie 1, même PR)
+
+Fait : G41/G42/G40 et bec rond dans l'usinage, G10, G22/G23, G28/G29/G30 (P1-P4), G52, M29, M102, M108/M109,
+M1000-M1015, écrans F9 ► F1 Return Points et F3 Work Envelope, exercice 6, 24 tests. Voir le README (tableau phase 5a).
+
+Reste pour la partie 2 : variables et expressions, IF/GOTO, INPUT, G65, M200/M201/M224/M225, M26/M91-M93,
+Power Feed (Free XZ, manivelles), RTG (F10), Utility F9 Logs.
+
+## 9. Questions ouvertes
 
 Pour la machine (inchangées depuis le plan) :
 
