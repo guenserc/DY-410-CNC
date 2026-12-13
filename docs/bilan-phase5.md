@@ -101,6 +101,9 @@ n'est pas mergée.
 - Le point n° 1 est la position de TOOL CHECK et de changement d'outil (p. 5-6, p. 11-5). Le simulateur devra
   donc utiliser ce point, et plus l'origine machine, pour TOOL CHECK (p. 2-3, 6-2).
 - F2 Origins of WCS : déjà couvert par le tableau F9 actuel (p. 5-7).
+- **F3 Work Envelope** : limites + et − de G22, en coordonnées machine ; les valeurs d'un G22 y sont gardées, si bien
+  qu'un G22 suivant n'a pas besoin de les répéter. L'enveloppe ne vaut que pour les mouvements programmés, pas pour
+  le jog (p. 5-9).
 
 ### 5.4 Codes M (chap. 12)
 
@@ -157,8 +160,9 @@ actuel (`stock.ts`) suffit pour générer le volume (tour d'un profil autour de 
 1. **p. 11-5, G22** : les limites − sont données par « I et J », or un tour n'a pas de J (I = X, K = Z, p. 11-4).
    Proposition : accepter I (X−) et K (Z−), et J comme synonyme de K, avec un message d'aide. À vérifier sur la
    machine.
-2. **p. 11-5, G22** : les limites seraient « stockées dans le menu WCS sous F3 Work Envel. (voir chapitre 5) », mais
-   le chapitre 5 ne décrit que F1 Reference Return Points et F2 Origins (p. 5-6, 5-7).
+2. **p. 5-6 et 5-9** : la présentation du menu WCS annonce « 2 sections » (points de retour et repères, p. 5-6), mais
+   une 3e touche, F3 Work Envelope, est décrite plus loin, isolée en p. 5-9. (Une première version de ce bilan
+   disait à tort que le chapitre 5 ne la décrivait pas.)
 3. **p. 10-5** : la variable #4003 renvoie « 90 (abs) ou 91 (inc) », alors que sur ce tour G90 est un cycle de
    chariotage et G91 n'existe pas (l'incrémental passe par U/W, p. 10-3). Copie probable du manuel fraiseuse.
 4. **p. 10-8** : l'exemple « G90 X[#5041+1+7/32] ; move the Z axis … incrementally » vient lui aussi du manuel
