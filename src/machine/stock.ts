@@ -28,12 +28,15 @@ export interface Stock {
   inner: Float32Array;
   /** Compteur de modifications (pour savoir s'il faut redessiner). */
   rev: number;
+  /** Filetage : rayon du fond du filet par tranche (0 = pas de filetage) et pas, mm. */
+  threadRoot: Float32Array;
+  threadLead: Float32Array;
 }
 
 export function newStock(dia: number, length: number): Stock {
   const n = Math.max(1, Math.round(length / CELL));
   const outer = new Float32Array(n).fill(dia / 2);
-  return { length, dia, outer, inner: new Float32Array(n), rev: 0 };
+  return { length, dia, outer, inner: new Float32Array(n), rev: 0, threadRoot: new Float32Array(n), threadLead: new Float32Array(n) };
 }
 
 /** Indice de tranche pour une position Z (peut sortir des bornes). */
@@ -155,4 +158,20 @@ export function caliper(s: Stock, z: number): number {
 export function stockEnd(s: Stock): number {
   for (let i = s.outer.length - 1; i >= 0; i--) if (s.outer[i] > s.inner[i]) return (i + 1) * CELL;
   return 0;
+}
+
+/**
+ * Passe de filetage : on retient, pour la tranche sous la pointe, le rayon du fond atteint et le pas.
+ * Le diamètre extérieur ne change pas : au pied à coulisse, une vis filetée mesure son diamètre nominal.
+ */
+export function markThread(s: Stock, tip: Pos, lead: number) {
+  const i = cellIndex(tip.z);
+  if (i < 0 || i >= s.outer.length) return;
+  const r = Math.abs(tip.x) / 2;
+  if (s.outer[i] <= s.inner[i] || r >= s.outer[i]) return;
+  if (s.threadRoot[i] === 0 || r < s.threadRoot[i]) {
+    s.threadRoot[i] = r;
+    s.threadLead[i] = lead;
+    s.rev++;
+  }
 }

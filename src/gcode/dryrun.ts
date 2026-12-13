@@ -10,6 +10,7 @@
  */
 import { Action, Context, Interpreter, ProgState } from './interpreter';
 import { GcodeError } from './parser';
+import { ProgramRunner } from './flow';
 import type { Pos } from '../machine/machine';
 import type { Range } from '../machine/settings';
 import { MM_PER_IN } from '../machine/settings';
@@ -22,6 +23,8 @@ export interface PathSeg {
   rapid: boolean;
   /** Index de la ligne du programme (0 = première ligne). */
   line: number;
+  /** Filetage ou taraudage (mouvement lié à la broche). */
+  sync?: boolean;
 }
 
 /** Ce que le programme a demandé jusqu'à une ligne donnée (pour reprendre au milieu). */
@@ -60,6 +63,8 @@ export interface DryRunOptions {
   /** Gamme de broche au départ (pour estimer les vitesses). */
   range: Range;
   rapidRate: number;
+  /** Charge un sous-programme externe Oxxxx.cnc (M98, manuel p. 12-7). */
+  loadSub?: (n: number) => string[] | null;
 }
 
 /**
@@ -107,14 +112,31 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
     return Math.min(r.max, Math.max(r.min, v));
   };
 
+  // Le lecteur suit l'ordre réel d'exécution : sous-programmes M98/M99, sauts après G71-G73 (flow.ts).
+  const runner = new ProgramRunner(lines, 0, opts.skips, opts.loadSub);
   let i = 0;
-  for (; i < until; i++) {
-    const text = prepareLine(lines[i], opts.skips);
-    if (text === null) continue;
+  let blocks = 0;
+  for (;;) {
+    const nl = runner.next();
+    if (!nl) {
+      i = lines.length;
+      break;
+    }
+    i = nl.display;
+    if (!nl.inSub && nl.index >= until) {
+      i = nl.index;
+      break;
+    }
+    // Garde-fou : un sous-programme qui s'appelle lui-même sans fin, par exemple.
+    if (++blocks > 200000) {
+      return { segs, error: { line: i, error: new GcodeError(null, 'Program too long', 'Plus de 200 000 blocs exécutés : le programme tourne-t-il en boucle (M98 qui se rappelle) ? [choix du simulateur]') }, warnings, endLine: i, seconds, state: st, snapshot: snap };
+    }
     let actions: Action[];
     const before = { ...st.pos };
     try {
-      actions = interp.block(text);
+      interp.setProgram(nl.view);
+      actions = interp.block(nl.text);
+      if (interp.flow && !runner.apply(interp.flow, nl)) actions.push({ type: 'end' });
     } catch (e) {
       if (!(e instanceof GcodeError)) throw e;
       return { segs, error: { line: i, error: e }, warnings, endLine: i, seconds, state: st, snapshot: snap };
@@ -127,7 +149,7 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
       switch (a.type) {
         case 'move': {
           const to = { x: a.x, z: a.z };
-          segs.push({ from: tip(from), to: tip(to), rapid: a.rapid, line: i });
+          segs.push(a.sync ? { from: tip(from), to: tip(to), rapid: a.rapid, line: i, sync: true } : { from: tip(from), to: tip(to), rapid: a.rapid, line: i });
           const dist = Math.hypot(to.x - from.x, to.z - from.z);
           if (a.rapid) seconds += (dist / opts.rapidRate) * 60;
           else if (a.feed) {
@@ -163,7 +185,7 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
       }
     }
     if (ended) {
-      i++;
+      i = nl.mainLine + 1;
       break;
     }
   }

@@ -70,7 +70,28 @@ Choix du simulateur, à confirmer sur la vraie machine : en reprise (Resume, Sea
 l'arrosage demandés avant la ligne sont remis en route ; le jog est bloqué pendant un programme ; l'éditeur
 est une zone de texte simple (au lieu de CodeMirror prévu au plan), plus légère sur tablette.
 
-Les cycles (G70-G76, G90, G92, G94, G83-G85) et les sous-programmes (M98/M99) arrivent en phase 4.
+## Ce qu'ajoute la phase 4 : cycles, sous-programmes, exercices
+
+Relecture du manuel faite avant de coder, avec les écarts relevés : [docs/relecture-phase4.md](docs/relecture-phase4.md).
+
+| Fonction | Source |
+|---|---|
+| G90, G92, G94 : cycles simples, modaux (une ligne « X42 » refait le cycle), conicité R, P et L de G90 | manuel p. 11-1, 11-22 à 11-26 |
+| G71, G72 : ébauche par passes, formes à 1 et 2 lignes, surépaisseurs U W I K, dégagement R et angle A | manuel p. 11-13 à 11-15 |
+| G73 : répétition de profil ; G70 : finition une ou plusieurs passes (paramètre 247) | manuel p. 11-12, 11-16, 11-17 |
+| G74, G75 : plongées avec débourrage, rainure de face, gorge large, perçage | manuel p. 11-17 à 11-19 |
+| G32, G92, G76 : filetage ; passes D×√N, passe mini, surépaisseur, finitions, chanfrein, angle de pénétration | manuel p. 11-6, 11-20, 11-21, 11-24 |
+| G83, G84, G85 : perçage avec débourrage, taraudage, alésage ; G80 | manuel p. 11-21, 11-22 |
+| Correction d'avance et FEED HOLD sans effet pendant un filetage ou un taraudage | manuel p. 2-2, 2-3 |
+| « Virgule implicite » des D, P, Q (paramètres 245, 246) | manuel p. 14-31 |
+| M98 P… L…, M99, sous-programmes O9100-O9999 intégrés, fichiers Oxxxx.cnc, 20 niveaux | manuel p. 10-2, 12-7 |
+| Paramètres des cycles (43, 44, 49 à 53, 58, 73, 83, 245 à 247) dans Réglages | manuel chap. 14 |
+| 5 exercices guidés avec étapes sourcées et « Vérifier ma pièce » | plan du simulateur |
+| Filet dessiné en dents dans la vue (le profil ne peut pas montrer l'hélice) | choix du simulateur |
+
+Choix du simulateur, à confirmer sur la vraie machine : après G71/G72/G73 le programme reprend après le bloc Q ;
+R de G83 = cote Z absolue du plan de dégagement ; incrément de plongée de G75 en rayon ; taraudage à droite seulement
+(M29 non simulé) ; un T dans un profil est refusé.
 
 ## Réglages
 
@@ -99,12 +120,13 @@ Organisation du code :
 - `src/machine/` : le cœur, sans affichage. `settings.ts` (réglages), `machine.ts` (états, mouvements, coupe),
   `tools.ts` (outils réels et table des correcteurs), `stock.ts` (brut et enlèvement de matière), `setup.ts`
   (sauvegarde des réglages), `screens.ts` (logique des écrans Tool, Tool Wear, Part Zero, MDI), tests `*.test.ts`.
-- `src/gcode/` : `parser.ts` (lecture d'une ligne), `interpreter.ts` (codes G/M → actions de la machine) et
+- `src/gcode/` : `parser.ts` (lecture d'une ligne), `interpreter.ts` (codes G/M → actions de la machine),
+  `cycles.ts` (géométrie des cycles), `flow.ts` (ordre des lignes, sous-programmes M98/M99) et
   `dryrun.ts` (marche à blanc : graphique, durée, vérification, état pour Resume/Search), avec tests.
-- `src/machine/programs.ts` (exemples et programmes enregistrés) et `jobScreens.ts` (logique des écrans Load Job,
+- `src/machine/exercises.ts` (exercices guidés et contrôle de la pièce), `src/machine/programs.ts` (exemples et programmes enregistrés) et `jobScreens.ts` (logique des écrans Load Job,
   Edit, Graph et Run) ; l'exécution du programme est dans `machine.ts` (section « programmes (jobs) »).
 - `src/ui/` : `Panel.tsx` (pupitre), `Screen.tsx` (écran de commande), `SetupScreens.tsx` (fenêtres de réglage),
-  `JobScreens.tsx` (fenêtres de programme),
+  `JobScreens.tsx` (fenêtres de programme), `Exercises.tsx` (liste et panneau des exercices),
   `View2D.tsx` (vue du tour), `Mpg.tsx`, `Knob.tsx`, `MachineSide.tsx` (gammes et porte), `useKeyboard.ts` (raccourcis),
   dialogues d'aide et de réglages.
 

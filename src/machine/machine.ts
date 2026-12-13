@@ -10,12 +10,13 @@
  */
 import { DEFAULT_SETTINGS, jogIncrementMm, MM_PER_IN, Range, Settings } from './settings';
 import { blankLibrary, physicalTool, PhysicalTool, presetLibrary, ToolLibrary, totalOffset } from './tools';
-import { cut, holderHits, newStock, Stock } from './stock';
+import { cut, holderHits, markThread, newStock, Stock } from './stock';
 import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
-import { Action, Context, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
+import { Action, Context, CycleModal, defaultCycle, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
+import { ProgramRunner } from '../gcode/flow';
 import { GcodeError } from '../gcode/parser';
-import { findProgram } from './programs';
-import { dryRun, formatDuration, LineError, prepareLine, searchLine as searchLineOf } from '../gcode/dryrun';
+import { findProgram, subprogramText } from './programs';
+import { dryRun, formatDuration, LineError, searchLine as searchLineOf } from '../gcode/dryrun';
 
 export type Axis = 'X' | 'Z';
 export type Dir = 1 | -1;
@@ -55,6 +56,11 @@ export interface Move {
   run?: () => void;
   /** Incrément de manivelle (autorisé à couper même si la manivelle « tourne vite »). */
   mpg?: boolean;
+  /**
+   * Filetage (G32, G76, G92) ou taraudage (G84) : l'axe suit la broche. La correction d'avance et FEED HOLD
+   * n'agissent pas (manuel p. 2-2 et 2-3, « CAUTION »).
+   */
+  sync?: boolean;
 }
 
 /** Point de la trajectoire tracée dans la vue (position réelle de la pointe d'outil). */
@@ -361,6 +367,12 @@ export class Machine {
   onImportRequest?: () => void;
   /** État de l'interpréteur pendant un job (modes, outil, position de fin de la dernière ligne). */
   private jobProg: ProgState | null = null;
+  /** Lecteur du programme en cours : ordre des lignes, sous-programmes M98/M99 (flow.ts). */
+  private runner: ProgramRunner | null = null;
+  /** Ligne du programme principal en cours (l'appel M98 pendant un sous-programme), pour F1 Resume. */
+  private mainLine = -1;
+  /** Valeurs modales des cycles en MDI (G71 U R, G74 R…), gardées d'une ligne à l'autre. */
+  private mdiCycle: CycleModal | undefined;
 
   constructor(settings: Settings = DEFAULT_SETTINGS, storage: Storage | undefined = globalThis.localStorage) {
     this.settings = settings;
@@ -951,7 +963,7 @@ export class Machine {
   /** État de départ de l'interpréteur : position de fin de file, modaux, outil, repère. */
   progState(): ProgState {
     const s = this.state;
-    return { pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift } };
+    return { pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift }, cycle: this.mdiCycle };
   }
 
   /**
@@ -970,6 +982,11 @@ export class Machine {
       return false;
     }
     interp.warnings.forEach((w) => this.msg(w, 'warn'));
+    this.mdiCycle = interp.st.cycle;
+    // M98/M99 n'ont de sens que dans un programme (manuel p. 12-7).
+    if (interp.flow?.kind === 'call' || interp.flow?.kind === 'return') {
+      this.msg('M98 / M99 : appel et retour de sous-programme, seulement dans un programme (F2 Load Job). [manuel p. 12-7]', 'warn');
+    }
     const moves = actions.map((a) => this.actionToMove(a));
     this.set({ moves: [...this.state.moves, ...moves], crash: false, trace: [...this.state.trace, { ...this.tipPos(), k: 's' }] });
     return true;
@@ -979,7 +996,8 @@ export class Machine {
   private actionToMove(a: Action): Move {
     switch (a.type) {
       case 'move':
-        return a.rapid ? { kind: 'rapid', x: a.x, z: a.z, rate: this.settings.rapidRate } : { kind: 'feed', x: a.x, z: a.z, feed: a.feed };
+        if (a.rapid) return { kind: 'rapid', x: a.x, z: a.z, rate: this.settings.rapidRate };
+        return a.sync ? { kind: 'feed', x: a.x, z: a.z, feed: a.feed, sync: true } : { kind: 'feed', x: a.x, z: a.z, feed: a.feed };
       case 'dwell':
         return { kind: 'dwell', seconds: a.seconds };
       default:
@@ -1135,8 +1153,16 @@ export class Machine {
       tool: s.toolNum,
       offset: s.offsetNum,
       shift: { ...s.shift },
+      // Les valeurs modales des cycles repartent des paramètres machine à chaque programme (p. 11-21).
+      cycle: defaultCycle(this.settings.cycles),
     };
   }
+
+  /** Sous-programmes externes Oxxxx.cnc pour M98 (manuel p. 12-7) : programmes enregistrés de ce nom. */
+  private loadSub = (n: number): string[] | null => {
+    const t = subprogramText(n, this.storage);
+    return t === null ? null : splitLines(t);
+  };
 
   /**
    * Vérifie tout le programme sans bouger (marche à blanc). Renvoie l'erreur éventuelle et
@@ -1144,7 +1170,7 @@ export class Machine {
    */
   checkJob(): LineError | null {
     const j = this.state.job;
-    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate });
+    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate, loadSub: this.loadSub });
     if (r.error) {
       this.set({ job: { ...this.state.job, error: { line: r.error.line, text: lineErrorText(r.error) } } });
       this.msg(lineErrorText(r.error), 'error');
@@ -1160,7 +1186,7 @@ export class Machine {
   private armJob() {
     if (this.checkJob()) return;
     const j = this.state.job;
-    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate });
+    const r = dryRun(j.lines, this.gcodeContext(), this.jobStartState(), { skips: j.skips, range: this.state.spindle.range, rapidRate: this.settings.rapidRate, loadSub: this.loadSub });
     this.set({ job: { ...this.state.job, status: 'armed', sub: null }, prompt: 'Press CYCLE START to start job' });
     this.msg(`Job ${j.name} : ${j.lines.length} lignes vérifiées, durée estimée ${formatDuration(r.seconds)}.`);
     r.warnings.slice(0, 3).forEach((w) => this.msg(`Line ${w.line + 1}: ${w.text}`, 'warn'));
@@ -1177,7 +1203,7 @@ export class Machine {
     let prog = this.jobStartState();
     const restore: Action[] = [];
     if (line > 0) {
-      const r = dryRun(j.lines, this.gcodeContext(), prog, { skips: j.skips, until: line, range: s.spindle.range, rapidRate: this.settings.rapidRate });
+      const r = dryRun(j.lines, this.gcodeContext(), prog, { skips: j.skips, until: line, range: s.spindle.range, rapidRate: this.settings.rapidRate, loadSub: this.loadSub });
       if (r.error) {
         this.msg(lineErrorText(r.error), 'error');
         return;
@@ -1195,6 +1221,8 @@ export class Machine {
       restore.push({ type: 'modal', modal: { ...prog.modal } });
     }
     this.jobProg = prog;
+    this.runner = new ProgramRunner(j.lines, line, j.skips, this.loadSub);
+    this.mainLine = -1;
     this.set({
       job: { ...j, status: 'running', next: line, current: -1, stepped: false, blockWait: false, resumeLine: null, sub: null, error: null },
       moves: [...s.moves, ...restore.map((a) => this.actionToMove(a))],
@@ -1248,15 +1276,19 @@ export class Machine {
       this.set({ job: { ...j, blockWait: true }, prompt: 'Single block: press CYCLE START for next block' });
       return false;
     }
-    let i = j.next;
-    while (i < j.lines.length) {
-      const line = i++;
-      const text = prepareLine(j.lines[line], j.skips);
-      if (text === null) continue;
-      const interp = new Interpreter(this.gcodeContext(), this.jobProg);
+    const runner = this.runner;
+    if (!runner) return false;
+    for (let guard = 0; guard < 100000; guard++) {
+      const nl = runner.next();
+      if (!nl) break;
+      const line = nl.display;
+      this.mainLine = nl.mainLine;
+      const interp = new Interpreter({ ...this.gcodeContext(), program: nl.view }, this.jobProg);
       let actions: Action[];
       try {
-        actions = interp.block(text);
+        actions = interp.block(nl.text);
+        // M98, M99, saut après G71-G73 : le lecteur change de ligne. M99 dans le programme principal = fin (p. 12-7).
+        if (interp.flow && !runner.apply(interp.flow, nl)) actions.push({ type: 'end' });
       } catch (e) {
         if (!(e instanceof GcodeError)) throw e;
         const err = { line, error: e };
@@ -1268,7 +1300,7 @@ export class Machine {
       }
       interp.warnings.forEach((w) => this.msg(`Line ${line + 1}: ${w}`, 'warn'));
       if (actions.length === 0) continue; // ligne vide ou commentaire interne
-      this.set({ job: { ...this.state.job, next: i, current: line, stepped: true }, moves: actions.map((a) => this.actionToMove(a)) });
+      this.set({ job: { ...this.state.job, next: nl.mainLine + 1, current: line, stepped: true }, moves: actions.map((a) => this.actionToMove(a)) });
       return true;
     }
     // Fin du fichier sans M02/M30 : on s'arrête simplement.
@@ -1279,6 +1311,7 @@ export class Machine {
   /** M02/M30 ou fin du fichier : le programme repart au début au prochain CYCLE START (manuel p. 12-3 et 12-4). */
   private finishJob() {
     this.jobProg = null;
+    this.runner = null;
     this.set({
       job: { ...this.state.job, status: 'armed', next: 0, current: -1, stepped: false, blockWait: false, resumeLine: null },
       prompt: 'Press CYCLE START to start job',
@@ -1293,7 +1326,9 @@ export class Machine {
   private abortJob(resumable: boolean) {
     const j = this.state.job;
     this.jobProg = null;
-    const resumeLine = resumable && j.status === 'running' && j.current >= 0 ? j.current : null;
+    this.runner = null;
+    // Reprise sur la ligne du programme principal (l'appel M98 si l'arrêt a eu lieu dans un sous-programme).
+    const resumeLine = resumable && j.status === 'running' && j.current >= 0 ? Math.max(0, this.mainLine) : null;
     this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine } });
   }
 
@@ -1380,6 +1415,7 @@ export class Machine {
     if (m.kind === 'feed' && m.feed) {
       // Avance par tour (G99) = F × vitesse réelle de broche ; par minute (G98) = F (manuel p. 11-27).
       const base = m.feed.perRev ? m.feed.value * this.state.spindle.actualRpm : m.feed.value;
+      if (m.sync) return base; // filetage / taraudage : correction d'avance sans effet (p. 2-2)
       return (base * this.state.feedOverride) / 100;
     }
     // G0 : la correction d'avance n'agit pas sur les rapides (manuel p. 11-2, « CAUTION »),
@@ -1440,7 +1476,8 @@ export class Machine {
         }
         const m = this.state.moves[0];
         const s = this.state;
-        if ((s.feedHold || s.programStop) && m.kind !== 'jog') break;
+        // FEED HOLD attend la fin du filetage ou du taraudage en cours (manuel p. 2-3, « CAUTION »).
+        if ((s.feedHold || s.programStop) && m.kind !== 'jog' && !(s.feedHold && !s.programStop && m.sync)) break;
         changed = true;
 
         if (m.kind === 'action') {
@@ -1478,7 +1515,7 @@ export class Machine {
         const step = speed * budget;
         const reached = dist <= step;
         const next = reached ? tgt : { x: s.pos.x + (dx / dist) * step, z: s.pos.z + (dz / dist) * step };
-        const res = this.sweep(s.pos, next, m.kind, m.mpg ? 0 : rate);
+        const res = this.sweep(s.pos, next, m.kind, m.mpg ? 0 : rate, m.sync && m.feed?.perRev ? m.feed.value : 0);
         this.state = { ...this.state, pos: res.pos };
         if (m.kind === 'rapid' || m.kind === 'feed') this.addTrace(m.kind === 'rapid' ? 'r' : 'f');
         if (res.stop) {
@@ -1527,7 +1564,7 @@ export class Machine {
    * le mandrin et la pièce, et enlève la matière si la coupe est possible.
    * Renvoie la position atteinte et s'il faut tout arrêter.
    */
-  private sweep(from: Pos, to: Pos, kind: Move['kind'], rate: number): { pos: Pos; stop: boolean } {
+  private sweep(from: Pos, to: Pos, kind: Move['kind'], rate: number, threadLead = 0): { pos: Pos; stop: boolean } {
     const tool = this.activeTool();
     const g = tool?.g ?? { x: 0, z: 0 };
     const stock = this.state.stock;
@@ -1567,7 +1604,10 @@ export class Machine {
           if (tool.shape === 'drill' && Math.abs(tip.x) > 1) {
             this.msg('Foret décentré : il doit percer sur l\'axe (X0). Le trou sera plus grand et le foret risque de casser. [sécurité pédagogique du simulateur]', 'warn');
           }
-          cut(stock, tool, tip, true);
+          // Passe de filetage : le profil ne peut pas montrer une hélice ; on note la zone filetée (dessinée en dents)
+          // au lieu d'enlever toute la matière jusqu'au fond du filet (choix du simulateur).
+          if (threadLead > 0 && tool.shape === 'threading') markThread(stock, tip, threadLead);
+          else cut(stock, tool, tip, true);
         }
       }
       last = p;

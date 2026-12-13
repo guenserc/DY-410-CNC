@@ -337,3 +337,13 @@ export function freeName(storage: Storage | undefined = globalThis.localStorage,
     if (!names.has(n)) return n;
   }
 }
+
+/**
+ * Sous-programme externe appelé par M98 Pxxxx : fichier Oxxxx.cnc, numéro sur 4 chiffres avec les zéros
+ * (manuel p. 12-7). Les noms étant enregistrés en minuscules, on cherche « o0012.cnc » (puis « o12.cnc »).
+ * Renvoie le texte, ou null s'il n'existe pas.
+ */
+export function subprogramText(n: number, storage: Storage | undefined = globalThis.localStorage): string | null {
+  const p = findProgram(`o${String(n).padStart(4, '0')}.cnc`, storage) ?? findProgram(`o${n}.cnc`, storage);
+  return p ? p.text : null;
+}

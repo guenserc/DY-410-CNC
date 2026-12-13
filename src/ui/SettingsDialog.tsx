@@ -3,7 +3,7 @@
  * se règle ici et reste enregistré dans le navigateur (localStorage).
  */
 import { useState } from 'react';
-import { DEFAULT_SETTINGS, Range, Settings } from '../machine/settings';
+import { CycleParams, DEFAULT_SETTINGS, Range, Settings } from '../machine/settings';
 
 interface Props {
   value: Settings;
@@ -22,6 +22,16 @@ export function SettingsDialog({ value, onSave, onClose, onToolTable }: Props) {
       inputMode="decimal"
       value={s[k] as number}
       onChange={(e) => set(k, Number(e.target.value) as never)}
+    />
+  );
+  /** Champ numérique d'un paramètre de cycle (manuel chap. 14). */
+  const cyc = (k: keyof CycleParams) => (
+    <input
+      type="number"
+      inputMode="decimal"
+      step="any"
+      value={s.cycles[k] as number}
+      onChange={(e) => setS({ ...s, cycles: { ...s.cycles, [k]: Number(e.target.value) } })}
     />
   );
   const setRange = (r: Range, field: 'min' | 'max', v: number) =>
@@ -109,6 +119,29 @@ export function SettingsDialog({ value, onSave, onClose, onToolTable }: Props) {
             <label>Épaisseur du mandrin {num('chuckLength')}</label>
             <label>Diamètre du brut {num('stockDia')}</label>
             <label>Longueur sortie du brut {num('stockStickout')}</label>
+          </fieldset>
+          <fieldset>
+            <legend>Paramètres des cycles (manuel chap. 14, en mm)</legend>
+            <p className="dim">Valeurs par défaut du manuel, converties des pouces. À recopier depuis la machine : F1 Setup ► F3 Config ► F3 Parms (manuel p. 14-9).</p>
+            <label>P43 Profondeur de passe G71/G72 (rayon) {cyc('depth')}</label>
+            <label>P44 Dégagement G71/G72 {cyc('escape')}</label>
+            <label>P58 Angle de dégagement G71/G72 (°) {cyc('escapeAngle')}</label>
+            <label>P73 Retrait de débourrage G74/G75 {cyc('peckRetract')}</label>
+            <label>P83 Garde au fond de trou G83 {cyc('drillClearance')}</label>
+            <label className="check">
+              <input type="checkbox" checked={s.cycles.g70SinglePass} onChange={(e) => setS({ ...s, cycles: { ...s.cycles, g70SinglePass: e.target.checked } })} />
+              P247 G70 en une seule passe
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Paramètres de filetage (manuel chap. 14, en mm)</legend>
+            <label>P49 Chanfrein de sortie (× pas) {cyc('threadChamfer')}</label>
+            <label>P50 Passes de finition G76 {cyc('threadFinishCount')}</label>
+            <label>P51 Angle de pénétration G76 (°) {cyc('threadAngle')}</label>
+            <label>P52 Passe mini G76 (rayon) {cyc('threadMinDepth')}</label>
+            <label>P53 Surépaisseur de finition G76 (rayon) {cyc('threadAllowance')}</label>
+            <label>P246 Seuil « virgule implicite » D/P/Q en mm {cyc('impliedThresholdMm')}</label>
+            <label>P245 Seuil « virgule implicite » D/P/Q en pouces {cyc('impliedThresholdIn')}</label>
           </fieldset>
           <fieldset>
             <legend>Table d'outils et origine pièce (exercices)</legend>

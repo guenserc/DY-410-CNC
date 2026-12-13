@@ -150,6 +150,45 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           </li>
         </ol>
 
+        <h2>Cycles et sous-programmes (phase 4)</h2>
+        <ol>
+          <li>
+            <b>Exercices guidés</b> : bouton <b>Exercices</b> en haut. Cinq exercices pas à pas (G90/G94, G71/G70, G75/G83, G76, M98)
+            avec « Vérifier ma pièce ». <span className="src">[plan du simulateur]</span>
+          </li>
+          <li>
+            <b>Cycles simples, modaux</b> : <code>G90 X46 Z-30 F0.2</code> fait approche, coupe, remontée et retour ; la ligne suivante
+            <code> X42</code> refait le cycle. G92 = filetage en une passe, G94 = dressage. R = conicité. <span className="src">[manuel p. 11-1, 11-22 à 11-26]</span>
+          </li>
+          <li>
+            <b>Cycles de profil</b> : le profil est écrit une fois entre deux numéros de bloc (N100 … N200). <code>G71 U1.5 R0.5</code>{' '}
+            puis <code>G71 P100 Q200 U0.3 W0.1 F0.25</code> ébauche ; <code>G70 P100 Q200</code> finit. G72 ébauche en dressage, G73
+            répète le profil. Pour G71 et G73, U est un rayon ; pour G70 et G72, un diamètre. <span className="src">[manuel p. 11-12 à 11-17]</span>
+          </li>
+          <li>
+            <b>Plongées</b> : G74 (face, perçage) et G75 (gorges), avec débourrage. G83 perce avec dégagement, G84 taraude, G85 alèse.
+            <span className="src">[manuel p. 11-17 à 11-22]</span>
+          </li>
+          <li>
+            <b>Filetage</b> : G32 (une ligne), G92 (une passe), G76 (toutes les passes). Le bouton d'avance et FEED HOLD n'agissent pas
+            pendant le filetage. Dans la vue, le filet est dessiné en dents ; le pied à coulisse mesure le diamètre extérieur.
+            <span className="src">[manuel p. 2-2, 2-3, 11-6, 11-20, 11-24 ; dessin = choix du simulateur]</span>
+          </li>
+          <li>
+            <b>Virgule implicite</b> : dans G71, G72, G74, G75, G76, un D, P ou Q sans point et supérieur à 99 est lu en millièmes de mm
+            (Q5000 = 5 mm), ou commençant par 0 (Q05 = 0,05 mm). Écrivez le point pour éviter le doute : <code>Q5.</code>
+            <span className="src">[manuel p. 14-31]</span>
+          </li>
+          <li>
+            <b>Sous-programmes</b> : <code>O9100</code> … <code>M99</code> écrit AVANT l'appel, puis <code>M98 P9100 L3</code> (3 passages).
+            Un programme enregistré nommé O1234.cnc s'appelle par <code>M98 P1234</code>. <span className="src">[manuel p. 10-2 et 12-7]</span>
+          </li>
+          <li>
+            <b>Paramètres des cycles</b> (profondeur par défaut, retraits, filetage) : dans Réglages, à recopier depuis la machine.
+            <span className="src">[manuel chap. 14, p. 14-9 à 14-31]</span>
+          </li>
+        </ol>
+
         <h2>Clavier (PC)</h2>
         <p className="dim">
           Raccourcis du manuel <span className="src">[p. 2-5 à 2-8]</span>. Certains (Ctrl+N, Ctrl+W, Ctrl+T, Ctrl+Q) sont réservés par
