@@ -14,6 +14,8 @@ import { cut, holderHits, markThread, newStock, Stock } from './stock';
 import { defaultSetup, defaultWcs, loadSetup, saveSetup, SetupData } from './setup';
 import { Action, Context, CycleModal, defaultCycle, defaultModal, Interpreter, Modal, ProgState } from '../gcode/interpreter';
 import { ProgramRunner } from '../gcode/flow';
+import type { OperatorPrompt, VarValue } from '../gcode/macro';
+import type { ProgramView } from '../gcode/flow';
 import { GcodeError } from '../gcode/parser';
 import { findProgram, subprogramText } from './programs';
 import { dryRun, formatDuration, LineError, searchLine as searchLineOf } from '../gcode/dryrun';
@@ -26,6 +28,28 @@ export type Dir = 1 | -1;
  */
 export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi' | 'load' | 'edit' | 'graph' | 'run';
 export type MsgKind = 'info' | 'warn' | 'error' | 'help';
+
+/** Message ou saisie en attente de l'opérateur (INPUT p. 10-10 ; M200, M201, M224, M225 p. 12-14). */
+export interface OperatorDialog {
+  kind: OperatorPrompt['kind'];
+  text: string;
+  /** Variable qui reçoit la réponse (INPUT, M224). */
+  varNo?: number;
+  /** Réponse tapée par l'opérateur (une expression, p. 10-10). */
+  value: string;
+  /** M225 : secondes restantes, null = jusqu'à CYCLE START. */
+  remaining: number | null;
+  /** Dernière erreur de saisie. */
+  error?: string;
+}
+
+/** Ligne du journal (Utility ► F9 Logs, p. 7-3). */
+export interface LogEntry {
+  /** Heure, en millisecondes (Date.now()). */
+  t: number;
+  kind: MsgKind;
+  text: string;
+}
 
 export interface Message {
   id: number;
@@ -247,6 +271,14 @@ export interface MachineState {
   envelope: { plus: Pos; minus: Pos };
   /** M108 / M109 : corrections d'avance et de broche actives (manuel p. 12-9). */
   overrides: { feed: boolean; spindle: boolean };
+  /** M26 : décalage de l'origine machine depuis la prise d'origine (manuel p. 12-4). Remis à zéro à la prise d'origine. */
+  homeShift: Pos;
+  /** Moteurs sans puissance : Power Feed ► F3 Free XZ ou M93 (manuel p. 6-5, 12-6). */
+  freeAxes: { x: boolean; z: boolean };
+  /** Message ou saisie en attente (INPUT, M200, M201, M224, M225). */
+  dialog: OperatorDialog | null;
+  /** Journal de tous les messages, pour Utility ► F9 Logs (manuel p. 7-3). */
+  log: LogEntry[];
   /** Outil en place (poste de tourelle) et correcteur actif. */
   toolNum: number;
   offsetNum: number;
@@ -276,6 +308,10 @@ const MAX_CUT_RATE = 1000;
 const MAX_TRACE = 20000;
 
 let msgId = 1;
+/** Taille du journal Utility ► F9 Logs. */
+const LOG_SIZE = 1000;
+/** Clé d'enregistrement des variables #150-#159 (le manuel les garde dans cnct.job.xml, p. 10-5). */
+const VARS_KEY = 'dy410.vars150.v1';
 /** Clé du dernier programme chargé, rechargé à l'ouverture suivante. */
 export const LAST_JOB_KEY = 'dy410.lastJob';
 
@@ -326,6 +362,10 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: Setup
     returns: setup.returns,
     envelope: setup.envelope,
     overrides: { feed: true, spindle: true },
+    homeShift: { x: 0, z: 0 },
+    freeAxes: { x: false, z: false },
+    dialog: null,
+    log: [],
     toolNum: setup.toolNum,
     offsetNum: setup.offsetNum,
     modal: defaultModal(settings.units),
@@ -391,12 +431,26 @@ export class Machine {
   /** Valeurs modales des cycles en MDI (G71 U R, G74 R…), gardées d'une ligne à l'autre. */
   private mdiCycle: CycleModal | undefined;
   /** En MDI, gardés d'une ligne à l'autre : point intermédiaire G28/G30 (pour G29), G22 actif, M29. */
-  private mdiExtra: Pick<ProgState, 'mid' | 'envelope' | 'tapLeft'> = {};
+  private mdiExtra: Pick<ProgState, 'mid' | 'envelope' | 'tapLeft' | 'vars'> = {};
+  /**
+   * Variables gardées entre les jobs (p. 10-5, 10-8) : #150-#159 (enregistrées, comme le fichier cnct.job.xml),
+   * #29000-#31999 et les textes #300-#399 (jusqu'à la fermeture de l'appli).
+   */
+  private globalVars: { num: Record<number, number>; str: Record<number, string> } = { num: {}, str: {} };
+  /** Vue du programme de la dernière ligne lue : pour écrire la réponse d'un INPUT dans #1-#33 d'une macro. */
+  private lastView: ProgramView | undefined;
 
   constructor(settings: Settings = DEFAULT_SETTINGS, storage: Storage | undefined = globalThis.localStorage) {
     this.settings = settings;
     this.storage = storage;
     this.state = initialState(settings, loadSetup(settings, storage));
+    // Variables #150-#159 gardées d'une séance à l'autre (p. 10-5).
+    try {
+      const saved = JSON.parse(storage?.getItem(VARS_KEY) ?? '{}') as Record<string, unknown>;
+      for (const [k, v] of Object.entries(saved)) if (typeof v === 'number') this.globalVars.num[Number(k)] = v;
+    } catch {
+      // valeurs illisibles : on repart de zéro
+    }
     // Dernier programme chargé, comme la commande qui garde son job courant d'une séance à l'autre.
     try {
       const last = storage?.getItem(LAST_JOB_KEY);
@@ -452,7 +506,9 @@ export class Machine {
   // ---------- messages ----------
   msg(text: string, kind: MsgKind = 'info') {
     const messages = [...this.state.messages, { id: msgId++, text, kind }].slice(-30);
-    this.set({ messages });
+    // Le journal garde les 1000 derniers messages, avec l'heure (Utility ► F9 Logs, p. 7-3).
+    const log = [...this.state.log, { t: Date.now(), kind, text }].slice(-LOG_SIZE);
+    this.set({ messages, log });
   }
   clearPopup() {
     this.set({ popup: null });
@@ -495,7 +551,9 @@ export class Machine {
   }
   /** Origine machine en coordonnées du chariot (0 des positions G53, des points de retour et de G22). */
   machineHome(): Pos {
-    return { x: this.settings.xMaxDia, z: this.settings.zMax };
+    // M26 peut déplacer l'origine machine d'un axe (p. 12-4) ; la prise d'origine la remet en place.
+    const d = this.state?.homeShift ?? { x: 0, z: 0 };
+    return { x: this.settings.xMaxDia + d.x, z: this.settings.zMax + d.z };
   }
   /** Coordonnées machine (X en rayon, comme l'écran WCS p. 5-6) → coordonnées du chariot (X en diamètre). */
   fromMachine(p: Pos): Pos {
@@ -662,6 +720,10 @@ export class Machine {
       this.msg('Porte du carter ouverte : fermez-la avant CYCLE START. [réglage du simulateur : comportement réel inconnu]', 'warn');
       return;
     }
+    if (s.programStop && s.dialog) {
+      this.submitDialog();
+      return;
+    }
     if (s.programStop) {
       this.set({ programStop: false, prompt: '' });
       return;
@@ -709,6 +771,7 @@ export class Machine {
   private startHoming() {
     const st = this.settings;
     this.set({
+      homeShift: { x: 0, z: 0 },
       screen: 'main',
       held: null,
       moves: [
@@ -994,6 +1057,8 @@ export class Machine {
       settings: this.settings, library: s.library, wcs: s.wcs, home: this.machineHome(),
       returns: s.returns.map((p) => this.fromMachine(p)),
       envelope: { plus: this.fromMachine(s.envelope.plus), minus: this.fromMachine(s.envelope.minus) },
+      overrides: { feed: s.overrides.feed ? s.feedOverride : 100, spindle: s.overrides.spindle ? s.spindle.autoOverride : 100 },
+      freeAxes: { ...s.freeAxes },
     };
   }
   /** État de départ de l'interpréteur : position de fin de file, modaux, outil, repère. */
@@ -1002,6 +1067,7 @@ export class Machine {
     return {
       pos: this.pendingPos(), modal: { ...s.modal, wcs: s.activeWcs }, tool: s.toolNum, offset: s.offsetNum, shift: { ...s.shift }, cycle: this.mdiCycle,
       local: { ...s.local }, ...this.mdiExtra,
+      vars: this.mdiExtra.vars ?? this.jobVars(),
     };
   }
 
@@ -1022,7 +1088,7 @@ export class Machine {
     }
     interp.warnings.forEach((w) => this.msg(w, 'warn'));
     this.mdiCycle = interp.st.cycle;
-    this.mdiExtra = { mid: interp.st.mid, envelope: interp.st.envelope, tapLeft: interp.st.tapLeft };
+    this.mdiExtra = { mid: interp.st.mid, envelope: interp.st.envelope, tapLeft: interp.st.tapLeft, vars: interp.st.vars };
     // M98/M99 n'ont de sens que dans un programme (manuel p. 12-7).
     if (interp.flow?.kind === 'call' || interp.flow?.kind === 'return') {
       this.msg('M98 / M99 : appel et retour de sous-programme, seulement dans un programme (F2 Load Job). [manuel p. 12-7]', 'warn');
@@ -1155,6 +1221,36 @@ export class Machine {
       }
       case 'graphColor':
         break; // M1000-M1015 : seulement pour F8 Graph (manuel p. 12-16)
+      case 'setVar':
+        this.keepVar(a.n, a.value);
+        break;
+      case 'wcsSet': {
+        // #2501 = … : origine du repère changée par le programme, et enregistrée (manuel p. 10-5, 10-8).
+        const wcs = s.wcs.map((p, i) => (i === a.index ? { ...a.pos } : p));
+        this.set({ wcs });
+        this.saveSetup();
+        this.msg(`G${54 + a.index} modifié par une variable (#25${String(a.index + 1).padStart(2, '0')}/#26${String(a.index + 1).padStart(2, '0')}). [manuel p. 10-5]`);
+        break;
+      }
+      case 'prompt':
+        this.openDialog(a.prompt);
+        break;
+      case 'setHome': {
+        // M26 : l'origine machine de l'axe devient la position actuelle (manuel p. 12-4).
+        const homeShift = { ...s.homeShift };
+        const base = { x: this.settings.xMaxDia, z: this.settings.zMax };
+        for (const ax of a.axes) homeShift[ax] = s.pos[ax] - base[ax];
+        this.set({ homeShift });
+        this.msg(`M26 : origine machine ${a.axes.map((x) => x.toUpperCase()).join(', ')} placée ici. [manuel p. 12-4]`);
+        break;
+      }
+      case 'motor': {
+        const freeAxes = { ...s.freeAxes };
+        for (const ax of a.axes) freeAxes[ax] = !a.on;
+        this.set({ freeAxes });
+        this.msg(`M93 : moteur${a.axes.length > 1 ? 's' : ''} ${a.axes.map((x) => x.toUpperCase()).join(' et ')} ${a.on ? 'sous puissance' : 'sans puissance'}. [manuel p. 12-6]`, a.on ? 'info' : 'warn');
+        break;
+      }
     }
   }
 
@@ -1242,11 +1338,17 @@ export class Machine {
       // G52, G22, M29 : remis à zéro au début de chaque programme (choix du simulateur, comme une remise à zéro).
       local: { x: 0, z: 0 },
       comp: null,
+      vars: this.jobVars(),
     };
   }
 
+  /** Variables au début d'un job : #100-#149 à zéro, les autres reprises de la mémoire (p. 10-5). */
+  private jobVars(): NonNullable<ProgState['vars']> {
+    return { num: { ...this.globalVars.num }, str: { ...this.globalVars.str } };
+  }
+
   /** Sous-programmes externes Oxxxx.cnc pour M98 (manuel p. 12-7) : programmes enregistrés de ce nom. */
-  private loadSub = (n: number): string[] | null => {
+  private loadSub = (n: number | string): string[] | null => {
     const t = subprogramText(n, this.storage);
     return t === null ? null : splitLines(t);
   };
@@ -1290,7 +1392,7 @@ export class Machine {
     let prog = this.jobStartState();
     const restore: Action[] = [];
     if (line > 0) {
-      const r = dryRun(j.lines, this.gcodeContext(), prog, { skips: j.skips, until: line, range: s.spindle.range, rapidRate: this.settings.rapidRate, loadSub: this.loadSub });
+      const r = dryRun(j.lines, { ...this.gcodeContext(), searchMode: j.sub === 'resume' ? 4 : 1 }, prog, { skips: j.skips, until: line, range: s.spindle.range, rapidRate: this.settings.rapidRate, loadSub: this.loadSub });
       if (r.error) {
         this.msg(lineErrorText(r.error), 'error');
         return;
@@ -1372,6 +1474,7 @@ export class Machine {
       if (!nl) break;
       const line = nl.display;
       this.mainLine = nl.mainLine;
+      this.lastView = nl.view;
       const interp = new Interpreter({ ...this.gcodeContext(), program: nl.view }, this.jobProg);
       let actions: Action[];
       try {
@@ -1388,7 +1491,17 @@ export class Machine {
         return false;
       }
       interp.warnings.forEach((w) => this.msg(`Line ${line + 1}: ${w}`, 'warn'));
-      if (actions.length === 0) continue; // ligne vide ou commentaire interne
+      if (actions.length === 0) {
+        // Ligne sans action (vide, commentaire, calcul #…, GOTO) : on lit la suivante, sans boucler sans fin.
+        if (guard === 99999) {
+          this.abortJob(false);
+          const text = `Line ${line + 1}: 100 000 lignes lues sans mouvement : boucle sans fin (GOTO qui revient toujours au même endroit) ? [manuel p. 10-9, « NOTICE »]`;
+          this.set({ job: { ...this.state.job, error: { line, text } } });
+          this.msg(text, 'error');
+          return false;
+        }
+        continue;
+      }
       this.set({ job: { ...this.state.job, next: nl.mainLine + 1, current: line, stepped: true }, moves: actions.map((a) => this.actionToMove(a)) });
       return true;
     }
@@ -1407,6 +1520,7 @@ export class Machine {
       // Le manuel ne dit pas si M109 survit à la fin du programme (p. 12-9) : le simulateur rend les
       // potentiomètres actifs pour ne pas laisser un débutant bloqué. [choix du simulateur]
       overrides: { feed: true, spindle: true },
+      dialog: null,
     });
     this.msg('Job finished');
   }
@@ -1422,7 +1536,68 @@ export class Machine {
     // Reprise sur la ligne du programme principal (l'appel M98 si l'arrêt a eu lieu dans un sous-programme).
     const resumeLine = resumable && j.status === 'running' && j.current >= 0 ? Math.max(0, this.mainLine) : null;
     // Comme en fin de job : potentiomètres réactivés après un arrêt (M109, p. 12-9). [choix du simulateur]
-    this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine }, overrides: { feed: true, spindle: true } });
+    this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine }, overrides: { feed: true, spindle: true }, dialog: null });
+  }
+
+  // ---------- variables et dialogues de macro (manuel p. 10-5 à 10-10, 12-14) ----------
+
+  /** Garde une variable qui survit au job ; #150-#159 sont enregistrées dans le navigateur (p. 10-5). */
+  private keepVar(n: number, value: VarValue) {
+    if (typeof value === 'string') this.globalVars.str[n] = value;
+    else this.globalVars.num[n] = value;
+    if (typeof value === 'number' && n >= 150 && n <= 159) {
+      const saved: Record<number, number> = {};
+      for (let k = 150; k <= 159; k++) if (this.globalVars.num[k] !== undefined) saved[k] = this.globalVars.num[k];
+      this.storage?.setItem(VARS_KEY, JSON.stringify(saved));
+    }
+  }
+
+  /** Valeur d'une variable gardée (pour l'affichage et les tests). */
+  keptVar(n: number): VarValue | undefined {
+    return n >= 300 && n <= 399 ? this.globalVars.str[n] : this.globalVars.num[n];
+  }
+
+  /** INPUT, M200, M201, M224, M225 : le job s'arrête et attend l'opérateur (p. 10-10, 12-14). */
+  private openDialog(p: OperatorPrompt) {
+    const asks = p.kind === 'input' || p.kind === 'm224';
+    const remaining = p.kind === 'm225' && (p.seconds ?? 0) > 0 ? p.seconds! : null;
+    this.set({
+      dialog: { kind: p.kind, text: p.text, varNo: p.varNo, value: '', remaining },
+      programStop: true,
+      prompt: asks ? 'Tapez la réponse puis CYCLE START (ESC annule le job)' : 'Press CYCLE START to continue',
+    });
+    this.msg(p.text.replace(/\n/g, ' '), 'help');
+  }
+
+  /** Réponse tapée dans le dialogue. */
+  setDialogValue(value: string) {
+    const d = this.state.dialog;
+    if (d) this.set({ dialog: { ...d, value, error: undefined } });
+  }
+
+  /**
+   * CYCLE START sur un dialogue : la réponse est calculée comme une expression (p. 10-10) et rangée dans la
+   * variable ; une variable texte (#300-#399) la reçoit telle quelle (M224, p. 12-14).
+   */
+  private submitDialog() {
+    const d = this.state.dialog;
+    if (!d) return;
+    if (d.varNo !== undefined && this.jobProg) {
+      if (!d.value.trim()) {
+        this.set({ dialog: { ...d, error: 'Tapez une valeur (un nombre ou un calcul, ex. 2.5 ou [#100/2]).' } });
+        return;
+      }
+      const interp = new Interpreter({ ...this.gcodeContext(), program: this.lastView }, this.jobProg);
+      try {
+        interp.answer(d.varNo, d.value).forEach((a) => this.applyAction(a));
+      } catch (e) {
+        if (!(e instanceof GcodeError)) throw e;
+        this.set({ dialog: { ...d, error: e.help ?? e.message } });
+        return;
+      }
+      this.msg(`#${d.varNo} = ${d.value.trim()}`);
+    }
+    this.set({ dialog: null, programStop: false, prompt: '' });
   }
 
   // ---------- écran ----------
@@ -1523,6 +1698,15 @@ export class Machine {
     if (dt <= 0) return;
     let changed = false;
     const st = this.settings;
+
+    // M225 : le message disparaît seul après sa durée (manuel p. 12-14).
+    const dlg = this.state.dialog;
+    if (dlg && dlg.remaining !== null) {
+      const remaining = dlg.remaining - dt;
+      if (remaining <= 0) this.set({ dialog: null, programStop: false, prompt: '' });
+      else this.state = { ...this.state, dialog: { ...dlg, remaining } };
+      changed = true;
+    }
 
     // Broche : rampe vers la consigne.
     const target = this.spindleTurning() ? this.spindleTarget() : 0;

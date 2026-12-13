@@ -23,12 +23,18 @@ export interface ProgramView {
   line: number;
   /** Index de la ligne qui porte le numéro de bloc N, ou null. */
   findN(n: number): number | null;
+  /**
+   * Variables #1 à #33 du niveau en cours (p. 10-5) : arguments d'un G65, ou variables locales du programme.
+   * Un sous-programme M98 partage celles de l'appelant ; une macro G65 a les siennes. [choix du simulateur]
+   */
+  locals?: Record<number, number>;
 }
 
 /** Demande de changement de déroulement, rendue par l'interpréteur après une ligne. */
 export type Flow =
   | { kind: 'goto'; line: number }
-  | { kind: 'call'; program: number; repeat: number }
+  /** M98 (sans args) ou G65 (avec args : nouvelles variables #1-#33, p. 11-11). `program` = numéro ou nom de fichier. */
+  | { kind: 'call'; program: number | string; repeat: number; args?: Record<number, number> }
   | { kind: 'return' };
 
 /** Un sous-programme connu : ses lignes et l'index de sa première ligne utile. */
@@ -47,6 +53,8 @@ interface Frame {
   index: number;
   /** Répétitions restantes (M98 L). */
   repeat: number;
+  /** Variables #1-#33 de ce niveau. */
+  locals: Record<number, number>;
 }
 
 /** Ligne prête à être interprétée. */
@@ -83,7 +91,8 @@ function hasM99(line: string): boolean {
   try {
     return parseLine(line).words.some((w) => w.letter === 'M' && w.value === 99);
   } catch {
-    return false;
+    // Ligne avec variables ou IF : on cherche le mot M99 dans le texte.
+    return /(^|[^A-Z0-9.])M\s*0*99(?![0-9.])/i.test(line.split(';')[0]);
   }
 }
 
@@ -123,12 +132,12 @@ export class ProgramRunner {
     public readonly main: string[],
     start: number,
     private skips: boolean,
-    private loadSub: (n: number) => string[] | null = () => null,
+    private loadSub: (n: number | string) => string[] | null = () => null,
   ) {
     const { subs, skip } = scanEmbedded(main);
     this.embedded = subs;
     this.skip = skip;
-    this.stack = [{ def: null, lines: main, index: start, repeat: 0 }];
+    this.stack = [{ def: null, lines: main, index: start, repeat: 0, locals: {} }];
   }
 
   /** Profondeur actuelle (0 = programme principal). */
@@ -173,7 +182,7 @@ export class ProgramRunner {
   }
 
   private view(f: Frame, line: number): ProgramView {
-    return { lines: f.lines, line, findN: (n) => this.findN(f.lines, n) };
+    return { lines: f.lines, line, findN: (n) => this.findN(f.lines, n), locals: f.locals };
   }
 
   private findN(lines: string[], n: number): number | null {
@@ -224,13 +233,21 @@ export class ProgramRunner {
         }
         const def = this.findSub(flow.program, from);
         if (flow.repeat < 1) return true; // L0 : aucun passage
-        this.stack.push({ def, lines: def.lines, index: def.start, repeat: Math.round(flow.repeat) - 1 });
+        // G65 : nouvelles variables #1-#33 = arguments ; M98 : celles de l'appelant (p. 10-5, 11-11).
+        const locals = flow.args ? { ...flow.args } : f.locals;
+        this.stack.push({ def, lines: def.lines, index: def.start, repeat: Math.round(flow.repeat) - 1, locals });
         return true;
       }
     }
   }
 
-  private findSub(n: number, from: NextLine): SubDef {
+  private findSub(n: number | string, from: NextLine): SubDef {
+    // G65 "fichier.cnc" : un programme enregistré de ce nom (p. 11-11).
+    if (typeof n === 'string') {
+      const file = this.loadSub(n);
+      if (file) return { lines: file, start: 0, name: n };
+      throw new GcodeError(null, `Macro ${n} not found`, `Macro « ${n} » introuvable : enregistrez un programme de ce nom (F2 Load Job). [manuel p. 11-11]`);
+    }
     const emb = this.embedded.get(n);
     if (emb) {
       // La définition doit précéder l'appel (p. 12-7, « NOTE »). On compare dans le programme principal.

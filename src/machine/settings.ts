@@ -45,6 +45,8 @@ export interface CycleParams {
   impliedThresholdMm: number;
   /** P247 – G70 en une seule passe (1) au lieu de plusieurs (0, défaut) (p. 11-12, tableau p. 14-12). */
   g70SinglePass: boolean;
+  /** P144 – décimales comparées par EQ, NE, LT… dans les expressions ; 0 = pas d'arrondi (p. 14-26, exemple : 9). */
+  compareRounding: number;
 }
 
 export const DEFAULT_CYCLE_PARAMS: CycleParams = {
@@ -61,6 +63,7 @@ export const DEFAULT_CYCLE_PARAMS: CycleParams = {
   impliedThresholdIn: 99,
   impliedThresholdMm: 99,
   g70SinglePass: false,
+  compareRounding: 9,
 };
 
 export interface Settings {
