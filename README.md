@@ -115,6 +115,26 @@ Pas de vue 3D ni d'options payantes pour l'instant (décision du 13/12/2026).
 Choix du simulateur, à confirmer sur la vraie machine : un arc compensé est suivi par petites cordes ; les
 potentiomètres bloqués par M109 sont réactivés en fin ou arrêt de programme ; G22 lit X et I en diamètre.
 
+## Ce qu'ajoute la phase 5a, partie 2 : variables, macros et menus
+
+| Fonction | Source |
+|---|---|
+| Expressions entre crochets, opérateurs et fonctions, substitution « $ » | manuel p. 10-4 |
+| Variables # : #1-#33 (arguments), #100-#159, #300-#399 (texte), #29000-#31999 ; système : repères, modes, positions, table d'outils, paramètres | manuel p. 10-5 à 10-8 |
+| GOTO, IF … THEN … ELSE, INPUT ; arrondi des comparaisons (paramètre 144) | manuel p. 10-9, 10-10, 14-26 |
+| G65 : appel de macro avec arguments (P ou "fichier.cnc", L, jeux I J K) | manuel p. 11-11 |
+| M200, M201, M224, M225 : messages et saisies formatés | manuel p. 12-14 |
+| M26 (origine d'un axe), M91 / M92 (vers les contacts d'origine), M93 (puissance des moteurs) | manuel p. 12-4 à 12-6 |
+| Setup ► F4 Feed (Power Feed) : Abs, Inc, Free XZ, Power XZ ; manivelles quand les moteurs sont libres | manuel p. 6-5 |
+| F10 RTG du menu Run : graphique pendant l'exécution, F7 Clear, F8 G-Code, F9 Trail | manuel p. 6-1, 6-2, 6-5 |
+| F7 Utility ► F9 Logs : journal, statistiques, export | manuel p. 7-3 |
+| Exercice 7 : passes en boucle avec des variables | plan du simulateur |
+
+Choix du simulateur, à confirmer sur la vraie machine : axe 1 = X et axe 2 = Z pour #5021, #5041, #2501… (les
+exemples du manuel parlent de Z, p. 10-8) ; valeurs de position X en diamètre ; un sous-programme M98 partage les
+#1-#33 de l'appelant, une macro G65 a les siens ; le programme est vérifié jusqu'à la première saisie INPUT
+seulement ; les contacts d'origine de M91/M92 sont aux bouts de course ; la machine a-t-elle des manivelles ?
+
 ## Réglages
 
 Ce qu'on ne connaît pas encore de la vraie machine est réglable dans **Réglages** et reste enregistré dans le navigateur :

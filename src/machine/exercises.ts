@@ -154,6 +154,31 @@ M9
 M30
 `;
 
+const EX7 = `: Exercice 7 - passes en boucle avec des variables, IF et GOTO
+G21 G99 G40
+G28
+T0101
+G97 S800 M3
+M8
+#100 = 40            ; diametre final
+#101 = 50            ; diametre actuel (brut)
+#102 = 2             ; profondeur de passe, au diametre
+#103 = 30            ; longueur a charioter
+G0 X52 Z2
+N10 #101 = #101 - #102
+IF [#101 LT #100] THEN #101 = #100
+G0 X#101
+G1 Z-#103 F0.2
+G0 U2
+Z2
+IF [#101 GT #100] GOTO 10
+G0 X60 Z5
+G28
+M5
+M9
+M30
+`;
+
 const EX3 = `: Exercice 3 - gorge large G75 et percage G83
 G21 G99 G40
 G28
@@ -363,6 +388,27 @@ export const EXERCISES: Exercise[] = [
       { kind: 'outer', z: -30, dia: 36, tol: 0.05, label: 'Ø36' },
     ],
     more: 'Remplacez G42 par G41 et regardez F8 Graph : l\'outil passe du mauvais côté et creuse la pièce. Mettez ensuite Nose Radius = 0 dans la table : le message d\'avertissement apparaît.',
+  },
+  {
+    id: 'ex7',
+    title: 'Charioter en boucle avec des variables',
+    codes: '#100, IF, GOTO',
+    goal: 'Le programme calcule lui-même ses passes : il retire 2 mm au diamètre à chaque tour de boucle, jusqu\'au Ø40 demandé. Changer une seule ligne (#100) change la pièce.',
+    file: 'exercice7-variables.cnc',
+    program: EX7,
+    steps: [
+      ...START,
+      { text: '#100 à #103 sont des variables : #100 = 40 range 40 dans la variable 100. #100 à #149 repartent à zéro au début de chaque programme.', src: 'manuel p. 10-5, tableau des variables' },
+      { text: 'G0 X#101 : la valeur de la variable sert de cote. Un calcul s\'écrit entre crochets : X[#101+2].', src: 'manuel p. 10-4 et 10-8' },
+      { text: 'IF [#101 GT #100] GOTO 10 : tant que le diamètre n\'est pas atteint, le programme repart au bloc N10. La condition s\'écrit entre crochets quand il n\'y a pas de THEN.', src: 'manuel p. 10-9 et 10-10' },
+      { text: 'Avancez en SINGLE BLOCK : les lignes de calcul passent sans arrêter le chariot ; regardez le Ø diminuer de 2 mm à chaque passe.', src: 'manuel p. 2-3 ; p. 10-9, « NOTICE »' },
+      ...RUN,
+    ],
+    checks: [
+      { kind: 'outer', z: -15, dia: 40, tol: 0.05, label: 'Ø40 sur 30 mm' },
+      { kind: 'outer', z: -40, dia: 50, tol: 0.05, label: 'Ø50 conservé au-delà' },
+    ],
+    more: 'Remplacez « #100 = 40 » par « #100 = 37 » : la dernière passe ne fait plus que 1 mm. Puis essayez INPUT "Diametre final ?" #100 : le programme vous demande la cote (CYCLE START pour valider).',
   },
 ];
 
