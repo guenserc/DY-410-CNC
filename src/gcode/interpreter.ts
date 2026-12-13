@@ -321,7 +321,7 @@ export class Interpreter {
       out.push({ type: 'tool', tool, offset });
     }
 
-    // --- 3. Vitesse de broche S (manuel p. 10-2) et vitesse maxi G50 S (p. 11-9). ---
+    // --- 3. Vitesse de broche S (manuel p. 10-2) et vitesse maxi G50 S (p. 11-10). ---
     const s = one(w, 'S');
     const g50 = gs.includes(50);
     if (s && g50) {
@@ -1023,7 +1023,7 @@ export class Interpreter {
     }
     if (q) {
       const v = Math.round(q.value);
-      if (v < 0 || v > 9) throw new GcodeError(504, 'Invalid parameter on line', 'Nose Vector : 0 à 9 (figures p. 11-9). [manuel p. 11-5]');
+      if (v < 0 || v > 9) throw new GcodeError(504, 'Invalid parameter on line', 'Nose Vector : 0 à 9 (figures p. 11-8 et 11-9). [manuel p. 11-5]');
       patch.noseVector = v;
     }
     if (!x && !z && !rw && !q) throw new GcodeError(701, 'G10 error: no R-value', `G10 P${p} : donnez au moins X, Z, R (rayon de bec) ou Q (nose vector). [manuel p. 11-5 ; chap. 15, message 701]`);
@@ -1106,7 +1106,7 @@ export class Interpreter {
     }
     const rn = row.noseRadius;
     if (rn <= 0) this.warnings.push(`G${g} : le correcteur ${idx} a un rayon de bec nul (Nose Radius) : la compensation n'a aucun effet. [manuel p. 4-16]`);
-    if (row.noseVector === 0 || row.noseVector === 9) this.warnings.push(`G${g} : Nose Vector ${row.noseVector} du correcteur ${idx} = le programme décrit le centre du bec. Vérifiez la table (OD extérieur = 3 en général). [manuel p. 4-7, 11-9]`);
+    if (row.noseVector === 0 || row.noseVector === 9) this.warnings.push(`G${g} : Nose Vector ${row.noseVector} du correcteur ${idx} = le programme décrit le centre du bec. Vérifiez la table (OD extérieur = 3 en général). [manuel p. 4-7, 11-8 et 11-9]`);
     const vec = noseVector(row.noseVector);
     const tip = { z: this.st.pos.z, r: this.st.pos.x / 2 };
     this.st.comp = { side, rn, vec, vector: row.noseVector, phase: 'start', center: centerFromTip(tip, { rn, vec }) };
@@ -1195,7 +1195,7 @@ export class Interpreter {
     return null;
   }
 
-  /** G50 X/Z : la position actuelle prend les valeurs données (manuel p. 11-9 et exemple MDI p. 3-2). */
+  /** G50 X/Z : la position actuelle prend les valeurs données (manuel p. 11-10 et exemple MDI p. 3-2). */
   private g50(w: Word[], scale: number): Action {
     const o = this.ctx.wcs[this.st.modal.wcs] ?? { x: 0, z: 0 };
     const off = totalOffset(this.ctx.library, this.st.offset);

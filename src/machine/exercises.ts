@@ -264,12 +264,12 @@ export const EXERCISES: Exercise[] = [
       { text: 'U0.3 W0.1 laissent une surépaisseur pour la finition. Pour G71, U est toujours un rayon.', src: 'manuel p. 11-13, note « * »' },
       { text: 'Après l\'ébauche, le programme continue APRÈS le bloc N200 : le profil n\'est pas usiné une seconde fois.', src: 'interprétation du simulateur, exemple p. 11-17' },
       { text: 'Regardez F8 Graph : passes horizontales de l\'ébauche, puis passe de contour, puis la finition avec l\'outil 2.', src: 'manuel p. 3-4' },
-      { text: 'Mesurez le cône : il est un peu trop gros (≈ Ø33,2). La pointe de la plaquette est arrondie (R0,4) et le programme décrit une pointe vive ; sur un cône ou un arc, l\'arrondi laisse de la matière. G70 ne peut pas corriger cela (pas de compensation pendant un cycle).', src: 'manuel p. 11-8 ; chap. 15, message 605' },
+      { text: 'Mesurez le cône : il est un peu trop gros (≈ Ø33,2). La pointe de la plaquette est arrondie (R0,4) et le programme décrit une pointe vive ; sur un cône ou un arc, l\'arrondi laisse de la matière. G70 ne peut pas corriger cela (pas de compensation pendant un cycle).', src: 'manuel p. 11-7 ; chap. 15, message 605' },
       ...RUN,
     ],
     checks: [
       { kind: 'outer', z: -8, dia: 24, tol: 0.05, label: 'Ø24' },
-      // Sans compensation, le bec rond R0,4 laisse ~0,18 mm de trop sur le diamètre du cône (p. 11-8) :
+      // Sans compensation, le bec rond R0,4 laisse ~0,18 mm de trop sur le diamètre du cône (p. 11-7) :
       // tolérance élargie ici, l'exercice 6 montre comment l'éviter avec G42.
       { kind: 'outer', z: -20, dia: 33, tol: 0.25, label: 'cône : Ø33 au milieu (± 0,25 : sans compensation de bec, voir exercice 6)' },
       { kind: 'outer', z: -30, dia: 36, tol: 0.05, label: 'Ø36' },
@@ -350,9 +350,9 @@ export const EXERCISES: Exercise[] = [
     program: EX6,
     steps: [
       ...START,
-      { text: 'F1 Tool Library : vérifiez la ligne de l\'outil 2. Nose Radius = 0,4 et Nose Vector = 3 (outil extérieur, coupe vers le mandrin). Sans ces deux valeurs, G42 ne fait rien.', src: 'manuel p. 4-7 et 4-16 ; p. 11-9, figure des vecteurs' },
-      { text: 'G42 = outil à DROITE du profil quand on regarde dans le sens du mouvement (tournage extérieur vers le mandrin). G41 = à gauche (alésage).', src: 'manuel p. 11-8' },
-      { text: 'La ligne qui suit G42 doit être un G0 ou un G1 (pas un arc) : c\'est le mouvement de mise en route.', src: 'manuel p. 11-8 ; chap. 15, message 603' },
+      { text: 'F1 Tool Library : vérifiez la ligne de l\'outil 2. Nose Radius = 0,4 et Nose Vector = 3 (outil extérieur, coupe vers le mandrin). Sans ces deux valeurs, G42 ne fait rien.', src: 'manuel p. 4-7 et 4-16 ; p. 11-8 et 11-9, figures des vecteurs' },
+      { text: 'G42 = outil à DROITE du profil quand on regarde dans le sens du mouvement (tournage extérieur vers le mandrin). G41 = à gauche (alésage).', src: 'manuel p. 11-7, « Rules of Thumb »' },
+      { text: 'La ligne qui suit G42 doit être un G0 ou un G1 (pas un arc) : c\'est le mouvement de mise en route.', src: 'manuel p. 11-9 ; chap. 15, message 603' },
       { text: 'Pas de cycle (G70, G71…) pendant la compensation : annulez-la avec G40 avant. Pas de G28 non plus.', src: 'manuel chap. 15, messages 605 et 608' },
       { text: 'Dans F8 Graph, la passe de finition est décalée du profil écrit : c\'est la pointe théorique de l\'outil qui est tracée, décalée pour que l\'arrondi touche le bon profil.', src: 'choix du simulateur' },
       ...RUN,

@@ -39,12 +39,12 @@ const COL_TITLES: Record<LibCol, string> = {
 
 /**
  * Schéma d'aide des Nose Vectors, en haut à droite de l'écran réel (manuel p. 4-2, 4-6 et 4-7) :
- * les 8 directions de la p. 11-9 autour d'un point, les vecteurs suggérés en vert, le vecteur choisi
+ * les 8 directions des p. 11-8 et 11-9 autour d'un point, les vecteurs suggérés en vert, le vecteur choisi
  * entouré s'il est suggéré, barré sinon.
  */
 function NoseVectorHelp({ orient, type, value }: { orient: Parameters<typeof suggestedVectors>[0]; type: string; value: number }) {
   const sug = suggestedVectors(orient, type);
-  // Direction de chaque vecteur dans le repère Z vers la droite, X+ vers le haut (manuel p. 11-9).
+  // Direction de chaque vecteur dans le repère Z vers la droite, X+ vers le haut (manuel p. 11-8 et 11-9).
   const dir: Record<number, [number, number]> = { 1: [1, 1], 2: [-1, 1], 3: [-1, -1], 4: [1, -1], 5: [1, 0], 6: [0, 1], 7: [-1, 0], 8: [0, -1] };
   const c = { x: 70, y: 52 };
   return (

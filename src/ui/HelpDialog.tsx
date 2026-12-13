@@ -153,7 +153,7 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
         <h2>Cycles et sous-programmes (phase 4)</h2>
         <ol>
           <li>
-            <b>Exercices guidés</b> : bouton <b>Exercices</b> en haut. Cinq exercices pas à pas (G90/G94, G71/G70, G75/G83, G76, M98)
+            <b>Exercices guidés</b> : bouton <b>Exercices</b> en haut. Six exercices pas à pas (G90/G94, G71/G70, G75/G83, G76, M98, G42)
             avec « Vérifier ma pièce ». <span className="src">[plan du simulateur]</span>
           </li>
           <li>
@@ -186,6 +186,38 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           <li>
             <b>Paramètres des cycles</b> (profondeur par défaut, retraits, filetage) : dans Réglages, à recopier depuis la machine.
             <span className="src">[manuel chap. 14, p. 14-9 à 14-31]</span>
+          </li>
+        </ol>
+
+        <h2>Compensation de rayon et codes de la phase 5</h2>
+        <ol>
+          <li>
+            <b>Pourquoi compenser</b> : la plaquette a un bec arrondi, le programme décrit une pointe vive. Sur une droite parallèle à
+            un axe, pas de différence ; sur un cône ou un arc, il reste de la matière. <span className="src">[manuel p. 11-7]</span>
+          </li>
+          <li>
+            <b>G42</b> = outil à droite du profil dans le sens du mouvement (extérieur vers le mandrin), <b>G41</b> = à gauche
+            (alésage vers le mandrin). G40 annule. Le rayon et le Nose Vector viennent de la table d'outils (F1 Tool Library).
+            <span className="src">[manuel p. 11-7, « Rules of Thumb » ; p. 4-7, 4-16]</span>
+          </li>
+          <li>
+            Activez G41/G42 sur un G0 ou G1 AVANT d'arriver au début de la coupe. Pas de cycle (G70…G94), pas de G28/G30, pas de G53
+            tant que la compensation est active. Sans effet en MDI. <span className="src">[manuel p. 11-9 ; chap. 15, messages 601 à 608]</span>
+          </li>
+          <li>
+            <b>G28 / G30 / G29</b> : <code>G28 U0 W0</code> va au point de retour 1 ; <code>G30 P3</code> au point 3 ; G29 revient par
+            le point intermédiaire. Points réglables dans F1 Setup ► F1 Part ► F9 ► F1 Return Points.
+            <span className="src">[manuel p. 11-5, 11-6, 5-8]</span>
+          </li>
+          <li>
+            <b>G10 P2 R0.4 Q3</b> : met rayon 0,4 et vecteur 3 sur la ligne 2 de la table. <b>G52 Z-5</b> : décale tous les repères
+            de −5 mm en Z (G52 Z0 annule). <b>G22</b> / <b>G23</b> : enveloppe de travail (F9 ► F3 Work Envelope).
+            <span className="src">[manuel p. 11-5, 11-10, 5-9]</span>
+          </li>
+          <li>
+            <b>M29 P1</b> : taraudage à gauche. <b>M109/1/2</b> bloque les potentiomètres d'avance et de broche, <b>M108/1/2</b> les
+            libère. <b>M102</b> : fin et redémarrage. <b>M1000</b> à <b>M1015</b> : couleur du tracé F8.
+            <span className="src">[manuel p. 12-4, 12-8, 12-9, 12-16]</span>
           </li>
         </ol>
 

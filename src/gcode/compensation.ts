@@ -48,7 +48,7 @@ export interface CompState {
   center: P;
 }
 
-/** Direction de la pointe théorique par rapport au centre du bec, pour chaque Nose Vector (p. 11-9). */
+/** Direction de la pointe théorique par rapport au centre du bec, pour chaque Nose Vector (figures p. 11-8 et 11-9). */
 const VECTORS: Record<number, P> = {
   1: { z: 1, r: 1 },
   2: { z: -1, r: 1 },
