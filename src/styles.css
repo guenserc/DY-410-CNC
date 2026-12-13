@@ -415,3 +415,20 @@ span.g-feed { color: #5fd3ff; }
   border-radius: 2px;
   padding: 2px 4px;
 }
+
+/* ---------- Phase 5a, partie 2 : dialogue INPUT / M2xx, Power Feed, Logs, Run-Time Graphics ---------- */
+.op-dialog { border: 2px solid #ffd24a; background: #1a1606; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.op-text { white-space: pre-line; font-size: 1.1em; }
+.op-input { font: inherit; font-size: 1.1em; padding: 4px 8px; min-height: 40px; background: #000; color: #fff; border: 1px solid #ffd24a; }
+.pf-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; flex-wrap: wrap; }
+.pf-row > span:first-child { min-width: 14ch; }
+.pf-axis, .crank-btn { min-width: 52px; min-height: 44px; font: inherit; background: #1d2a33; color: #dde; border: 1px solid #456; border-radius: 4px; }
+.pf-axis.on { background: #5fd3ff; color: #000; }
+.crank-btn:active { background: #5fd3ff; color: #000; }
+.pf-motors { margin: 6px 0; }
+.pf-motors.alert { color: #ff5b5b; font-weight: bold; }
+.cranks { border-top: 1px solid #333; padding-top: 6px; }
+.log-list { flex: 1; min-height: 0; max-height: 300px; overflow-y: auto; border: 1px solid #333; padding: 4px 6px; font-size: 0.9em; }
+.rtg { display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.rtg .graph-svg { flex: 1; min-height: 0; }
+.user-window > .rtg, .user-window > .op-dialog { height: calc(100% - 8px); margin: 4px 0; box-sizing: border-box; }

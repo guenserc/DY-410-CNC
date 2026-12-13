@@ -26,7 +26,10 @@ export type Dir = 1 | -1;
  * Écrans de la commande. 'tools' = table d'outils (géométrie ou usure), 'partZero' = origine pièce,
  * 'load' = F2 Load Job, 'edit' = F6 Edit, 'graph' = F8 Graph, 'run' = F4 Run (phase 3).
  */
-export type Screen = 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi' | 'load' | 'edit' | 'graph' | 'run';
+export type Screen =
+  | 'home' | 'main' | 'setup' | 'shutdown' | 'off' | 'tools' | 'partZero' | 'mdi' | 'load' | 'edit' | 'graph' | 'run'
+  /** Setup ► F4 Feed (Power Feed, manuel p. 6-5), F7 Utility (chap. 7) et son F9 Logs (p. 7-3). */
+  | 'powerFeed' | 'utility' | 'logs';
 export type MsgKind = 'info' | 'warn' | 'error' | 'help';
 
 /** Message ou saisie en attente de l'opérateur (INPUT p. 10-10 ; M200, M201, M224, M225 p. 12-14). */
@@ -170,6 +173,24 @@ export interface JobState {
   searchInput: string;
   /** Dernière erreur de programme trouvée (affichée dans l'éditeur et le graphique). */
   error: { line: number; text: string } | null;
+  /**
+   * F10 RTG On/Off du menu Run (manuel p. 6-5) : graphique pendant l'exécution (« Run-Time Graphics », p. 6-2).
+   * Défaut : éteint (paramètre 150, bit 0, p. 14-27).
+   */
+  rtg: boolean;
+  /** Pendant le job : graphique (true) ou lignes de G-code (F8 G-Code / F8 Graph, p. 6-1 et 6-2). */
+  rtgShown: boolean;
+  /** F9 Trail On/Off : trace de l'outil (p. 6-2). */
+  rtgTrail: boolean;
+  /** F7 Clear : la trace repart de ce point (index dans `trace`). */
+  rtgFrom: number;
+}
+
+/** Écran Power Feed (manuel p. 6-5) : axe, valeur et avance tapées. */
+export interface PowerFeedState {
+  axis: Axis;
+  value: string;
+  feed: string;
 }
 
 /** Écran F2 Load Job (manuel p. 3-2) : fichier sélectionné, tri, confirmation de suppression. */
@@ -279,6 +300,10 @@ export interface MachineState {
   dialog: OperatorDialog | null;
   /** Journal de tous les messages, pour Utility ► F9 Logs (manuel p. 7-3). */
   log: LogEntry[];
+  /** Écran Power Feed (p. 6-5). */
+  pf: PowerFeedState;
+  /** Écran Logs : F1 Errors (liste) ou F2 Stats (comptes) (p. 7-3). */
+  logView: 'errors' | 'stats';
   /** Outil en place (poste de tourelle) et correcteur actif. */
   toolNum: number;
   offsetNum: number;
@@ -366,6 +391,8 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS, setup: Setup
     freeAxes: { x: false, z: false },
     dialog: null,
     log: [],
+    pf: { axis: 'Z', value: '0', feed: settings.units === 'in' ? '10' : '200' },
+    logView: 'errors',
     toolNum: setup.toolNum,
     offsetNum: setup.offsetNum,
     modal: defaultModal(settings.units),
@@ -403,6 +430,10 @@ export function emptyJob(): JobState {
     sub: null,
     searchInput: '',
     error: null,
+    rtg: false,
+    rtgShown: true,
+    rtgTrail: true,
+    rtgFrom: 0,
   };
 }
 
@@ -602,7 +633,10 @@ export class Machine {
   droPos(): Pos {
     const { pos, homed, droMachine, powerOnPos } = this.state;
     if (!homed) return { x: pos.x - powerOnPos.x, z: pos.z - powerOnPos.z };
-    if (droMachine) return { x: pos.x - this.settings.xMaxDia, z: pos.z - this.settings.zMax };
+    if (droMachine) {
+      const h = this.machineHome();
+      return { x: pos.x - h.x, z: pos.z - h.z };
+    }
     const zero = this.zeroSlide();
     return { x: pos.x - zero.x, z: pos.z - zero.z };
   }
@@ -668,6 +702,7 @@ export class Machine {
   /** Appui sur une touche de jog (X+, X−, Z+, Z−). */
   jogPress(axis: Axis, dir: Dir) {
     if (!this.canJog()) return;
+    if (this.axisFree(axis)) return;
     if (this.state.crash) this.set({ crash: false });
     if (this.state.feedOverride === 0) this.msg('Correction d\'avance à 0 % : l\'axe ne bouge pas. [manuel p. 2-2, « Feedrate Override » ; jog proportionnel = choix du simulateur]', 'help');
     if (this.state.jog.incremental) {
@@ -689,6 +724,7 @@ export class Machine {
     const { mpg, mpgAxis } = this.state.jog;
     if (!mpg || !mpgAxis) return;
     if (!this.canJog()) return;
+    if (this.axisFree(mpgAxis)) return;
     if (this.state.crash) this.set({ crash: false });
     const from = this.pendingTarget(mpgAxis);
     this.queueMove({ kind: 'jog', [mpgAxis === 'X' ? 'x' : 'z']: from + dir * this.jogIncrement, rate: this.settings.jogFast, mpg: true });
@@ -770,6 +806,10 @@ export class Machine {
 
   private startHoming() {
     const st = this.settings;
+    if (this.state.freeAxes.x || this.state.freeAxes.z) {
+      this.msg('Moteurs sans puissance : Setup ► F4 Feed ► F4 Power XZ avant la prise d\'origine. [manuel p. 6-5]', 'warn');
+      return;
+    }
     this.set({
       homeShift: { x: 0, z: 0 },
       screen: 'main',
@@ -1306,7 +1346,7 @@ export class Machine {
     }
     const old = this.state.job;
     this.set({
-      job: { ...emptyJob(), skips: old.skips, optionalStops: old.optionalStops, rapidOverride: old.rapidOverride, name, lines: splitLines(text) },
+      job: { ...emptyJob(), skips: old.skips, optionalStops: old.optionalStops, rapidOverride: old.rapidOverride, rtg: old.rtg, rtgTrail: old.rtgTrail, name, lines: splitLines(text) },
       prompt: this.state.homed ? 'Press CYCLE START to start job' : this.state.prompt,
     });
     try {
@@ -1415,7 +1455,7 @@ export class Machine {
     this.runner = new ProgramRunner(j.lines, line, j.skips, this.loadSub);
     this.mainLine = -1;
     this.set({
-      job: { ...j, status: 'running', next: line, current: -1, stepped: false, blockWait: false, resumeLine: null, sub: null, error: null },
+      job: { ...j, status: 'running', next: line, current: -1, stepped: false, blockWait: false, resumeLine: null, sub: null, error: null, rtgShown: true, rtgFrom: s.trace.length },
       moves: [...s.moves, ...restore.map((a) => this.actionToMove(a))],
       crash: false,
       prompt: '',
@@ -1539,6 +1579,114 @@ export class Machine {
     this.set({ job: { ...j, status: 'idle', next: 0, current: -1, stepped: false, blockWait: false, resumeLine }, overrides: { feed: true, spindle: true }, dialog: null });
   }
 
+  // ---------- Power Feed (Setup ► F4 Feed, manuel p. 6-5) ----------
+
+  /** Moteur de l'axe sans puissance : le jog et les mouvements sont refusés (p. 6-5, 12-6). */
+  private axisFree(axis: Axis): boolean {
+    if (!this.state.freeAxes[axis === 'X' ? 'x' : 'z']) return false;
+    this.msg(`Moteur ${axis} sans puissance (Free XZ ou M93) : tournez la manivelle de l'axe, ou rendez la puissance (Setup ► F4 Feed ► F4 Power XZ). [manuel p. 6-5]`, 'warn');
+    return true;
+  }
+
+  updatePowerFeed(patch: Partial<PowerFeedState>) {
+    this.set({ pf: { ...this.state.pf, ...patch } });
+  }
+
+  /**
+   * F1 Abs / F2 Inc : déplace l'axe choisi à une cote (repère pièce actif, X en diamètre) ou d'une distance,
+   * à l'avance tapée en unités par minute (p. 6-5). Équivalent MDI : G98 G1 X… F….
+   */
+  powerFeed(incremental: boolean) {
+    const s = this.state;
+    if (!s.homed) {
+      this.msg('Machine not homed', 'error');
+      return;
+    }
+    if (this.busy || this.jobRunning) {
+      this.msg('Attendez la fin du mouvement ou du programme. [choix du simulateur]', 'warn');
+      return;
+    }
+    if (this.axisFree(s.pf.axis)) return;
+    const sc = this.settings.units === 'in' ? MM_PER_IN : 1;
+    const v = Number(s.pf.value.replace(',', '.'));
+    const f = Number(s.pf.feed.replace(',', '.'));
+    if (!Number.isFinite(v) || !Number.isFinite(f) || f <= 0) {
+      this.msg('Power Feed : tapez une valeur et une avance positive (unités par minute). [manuel p. 6-5]', 'warn');
+      return;
+    }
+    const key = s.pf.axis === 'X' ? 'x' : 'z';
+    const target = { ...s.pos };
+    target[key] = incremental ? s.pos[key] + v * sc : s.pos[key] + (v * sc - this.droPos()[key]);
+    const st = this.settings;
+    if (target.x > st.xMaxDia + LIMIT_EPS || target.x < st.xMinDia - LIMIT_EPS || target.z > st.zMax + LIMIT_EPS || target.z < st.zMin - LIMIT_EPS) {
+      this.msg(`907 ${s.pf.axis} axis travel exceeded`, 'error');
+      this.msg('La cote demandée sort de la course de l\'axe. [manuel chap. 15, message 907]', 'help');
+      return;
+    }
+    this.set({ moves: [...s.moves, { kind: 'feed', x: target.x, z: target.z, feed: { perRev: false, value: f * sc } }], crash: false });
+    this.msg(`Power Feed ${incremental ? 'Inc' : 'Abs'} : ${s.pf.axis} ${incremental ? 'de' : 'à'} ${v} à F${f}/min. [manuel p. 6-5]`);
+  }
+
+  /** F3 Free XZ / F4 Power XZ : coupe ou rend la puissance des moteurs X et Z (p. 6-5). */
+  setMotorsFree(free: boolean) {
+    if (this.busy || this.jobRunning) {
+      this.msg('Attendez la fin du mouvement ou du programme. [choix du simulateur]', 'warn');
+      return;
+    }
+    this.set({ freeAxes: { x: free, z: free }, held: null });
+    this.msg(free ? 'Free XZ : moteurs X et Z sans puissance, les manivelles déplacent le chariot. [manuel p. 6-5]' : 'Power XZ : moteurs X et Z sous puissance. [manuel p. 6-5]', free ? 'warn' : 'info');
+  }
+
+  /**
+   * Manivelle manuelle d'un axe libre (moteur sans puissance) : le chariot bouge, les codeurs suivent la position
+   * (p. 6-5 : « allowing you to use your machine manually »). La machine a-t-elle ces manivelles ? À vérifier.
+   */
+  crank(axis: Axis, mm: number) {
+    const s = this.state;
+    const key = axis === 'X' ? 'x' : 'z';
+    if (!s.freeAxes[key]) return;
+    if (s.crash) this.set({ crash: false });
+    const st = this.settings;
+    const to = { ...s.pos };
+    const lim = key === 'x' ? [st.xMinDia, st.xMaxDia] : [st.zMin, st.zMax];
+    to[key] = clamp(to[key] + mm, lim[0], lim[1]);
+    // Comme un jog lent : l'outil coupe si la broche tourne, sinon c'est un choc (même règle que le jog).
+    const r = this.sweep(s.pos, to, 'jog', st.jogSlow);
+    this.state = { ...this.state, pos: r.pos };
+    this.addTrace('f');
+    this.set({});
+  }
+
+  // ---------- F7 Utility ► F9 Logs (manuel p. 7-3) ----------
+
+  /** F3 Export : le journal en fichier texte (heure, type, message). */
+  logText(): string {
+    return this.state.log.map((l) => `${new Date(l.t).toLocaleString()}\t${l.kind}\t${l.text}`).join('\r\n');
+  }
+
+  // ---------- Run-Time Graphics (manuel p. 6-2, 6-5) ----------
+
+  /** F10 RTG On/Off (menu Run) ; F8 Graph / G-Code ; F9 Trail ; F7 Clear (p. 6-2). */
+  rtg(action: 'toggle' | 'show' | 'trail' | 'clear') {
+    const j = this.state.job;
+    switch (action) {
+      case 'toggle':
+        if (this.jobRunning) return;
+        this.set({ job: { ...j, rtg: !j.rtg } });
+        this.msg(j.rtg ? 'Run-Time Graphics Off' : 'Run-Time Graphics On : le graphique s\'affichera au prochain CYCLE START. [manuel p. 6-5]');
+        return;
+      case 'show':
+        this.set({ job: { ...j, rtgShown: !j.rtgShown } });
+        return;
+      case 'trail':
+        this.set({ job: { ...j, rtgTrail: !j.rtgTrail } });
+        return;
+      case 'clear':
+        this.set({ job: { ...j, rtgFrom: this.state.trace.length } });
+        return;
+    }
+  }
+
   // ---------- variables et dialogues de macro (manuel p. 10-5 à 10-10, 12-14) ----------
 
   /** Garde une variable qui survit au job ; #150-#159 sont enregistrées dans le navigateur (p. 10-5). */
@@ -1639,6 +1787,12 @@ export class Machine {
         return this.setScreen('main');
       case 'graph':
         return this.set({ screen: s.graph?.returnTo ?? 'main', graph: null });
+      case 'powerFeed':
+        return this.setScreen('setup');
+      case 'utility':
+        return this.setScreen('main');
+      case 'logs':
+        return this.setScreen('utility');
       case 'edit': {
         const ed = s.edit;
         if (ed && ed.dirty && !ed.escArmed) {
