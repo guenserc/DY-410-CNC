@@ -11,6 +11,8 @@ n'est définitif, tout ce qui suit est une proposition à valider.
 - La phase 5 du plan regroupe trois chantiers de tailles très différentes : **G-code niveau 3** (dont la
   compensation de rayon G41/G42), **Intercon** (programmation conversationnelle, chap. 8 et 9) et la **vue 3D**.
   Je propose de la découper en trois sous-phases livrées chacune par sa PR, en commençant par le G-code niveau 3.
+- **Décision de Habi (13/12/2026)** : pas de vue 3D ni d'options payantes pour l'instant. La phase 5 commence donc par
+  le G-code niveau 3 (5a) ; la 3D (5c) et les options payantes (§ 7.2) sont reportées.
 - Le plan lui-même a quelques lignes périmées (G53 et G73 déjà faits, 3D annoncée « phase 4 » à deux endroits).
 - Questions machine toujours sans réponse : version du logiciel, postes et outils, choix de gamme, porte, photos
   d'écran. S'y ajoutent trois questions propres à la phase 5 (§ 7).
@@ -128,8 +130,11 @@ n'est pas mergée.
 - Deux tutoriels pas à pas (chap. 9, p. 9-1 et 9-9) : bonne base d'exercices guidés.
 - Taille : c'est un **logiciel entier** (éditeur d'opérations + post-processeur). Intercon est aussi le seul chemin
   qui utilise Spin Dir, Max Spin et Coolant de la table d'outils (p. 4-2, 8-42).
-- Question : la machine du fablab a-t-elle Intercon ? C'est une option du logiciel (F7 Utility ► F8 Options affiche
-  les options achetées, p. 1-6 et 7-3).
+- Question : la machine du fablab a-t-elle Intercon ? **Le manuel ne dit pas qu'Intercon est une option payante** :
+  il marque « extra-cost » seulement la mesure automatique d'outil (p. 4-17) et les repères 7 à 18 (p. 5-6, 5-8) ;
+  l'axe C est une « option verrouillée » (p. 12-5). Le menu F7 Utility ► F8 Options liste les options achetées de la
+  machine (p. 1-6, 7-3) : c'est là qu'on le verrait. Correction : une première version de ce bilan disait à tort
+  qu'Intercon était une option payante.
 
 ### 5.6 Vue 3D — pour la phase 5c
 
@@ -172,15 +177,16 @@ actuel (`stock.ts`) suffit pour générer le volume (tour d'un profil autour de 
 | Sous-phase | Contenu | Pourquoi dans cet ordre |
 |---|---|---|
 | **5a — G-code niveau 3 et compléments opérateur** | Bec rond dans l'enlèvement de matière ; G41/G42 ; G10 ; G22/G23 ; points de retour 1-4 (écran F9 ► F1), G28 par point intermédiaire, G29, G30 ; G52 ; variables #, expressions [ ], IF/GOTO, INPUT ; G65 ; M29, M26, M91-M93, M102, M108/M109, M200/M201, M224/M225, M1000-M1015 ; Power Feed (F1 Setup ► F4) avec Free XZ et volants du tablier ; touche RTG (F10) ; F7 Utility ► F9 Logs ; 2 ou 3 exercices (dont un sur G41/G42) | Reste dans le G-code et l'écran CNC11, que les usagers verront sur la machine ; réutilise l'interpréteur existant ; la compensation de rayon est la notion la plus utile pour des pièces justes |
-| **5b — Intercon (F5 CAM)** | Menu, opérations, Setup, Graph, Post vers G-code ; les 2 tutoriels du chap. 9 en exercices | Gros morceau ; à lancer seulement si la machine a l'option Intercon |
-| **5c — Vue 3D** | Pièce de révolution, mandrin, tourelle, outil ; bascule 2D/3D | Confort visuel ; indépendante du reste ; à faire en dernier |
+| **5b — Intercon (F5 CAM)** | Menu, opérations, Setup, Graph, Post vers G-code ; les 2 tutoriels du chap. 9 en exercices | Gros morceau ; après 5a. Intercon n'est pas marqué payant dans le manuel ; à confirmer sur la machine (F7 ► F8 Options) |
+| **5c — Vue 3D** | Pièce de révolution, mandrin, tourelle, outil ; bascule 2D/3D | **Reportée** (décision de Habi du 13/12/2026) |
 
 Si 5a est trop gros pour une seule PR, je le livrerai en deux PR : (1) bec rond + G41/G42 + points de retour + G10,
 G22, G29, G30, G52 + codes M simples ; (2) variables, expressions, IF/GOTO, INPUT, G65, messages M200-M225.
 
 ### 7.2 Hors périmètre (proposé)
 
-Repères étendus G54 P1-P12 et mesure automatique d'outil (options payantes), axe C, PLC (M94/M95, M100/M101…),
+Options payantes ou verrouillées, reportées à la demande de Habi (13/12/2026) : repères étendus G54 P1-P12,
+mesure automatique d'outil, axe C (M50/M51, M151), palpage (M115-M126, M290). Autres points hors périmètre : PLC (M94/M95, M100/M101…),
 fichiers de données (M120-M129, M223, M290), commande système M130, macros M personnalisées, utilitaires de
 maintenance du chap. 7.
 
