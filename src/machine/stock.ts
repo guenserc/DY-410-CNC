@@ -10,6 +10,14 @@
  *  - foret : il creuse un trou de son diamètre (plus le décentrage), du côté Z+ de la pointe ;
  *  - barre à aléser : elle agrandit l'alésage jusqu'au rayon de sa pointe, côté Z+.
  * Les tranches sous la pointe sont aussi traitées, si bien que les arêtes sont nettes au 0,1 mm près.
+ *
+ * Phase 5 : le BEC ROND des outils d'ébauche, de finition et de la barre à aléser est pris en compte.
+ * La « pointe » (tip) est la pointe théorique (imaginary tool nose, manuel p. 11-7) : c'est elle que les
+ * réglages par affleurement placent sur la pièce, et elle seule suit la trajectoire programmée. Le vrai bec
+ * est un arc de rayon R dont le centre est à R de la pointe en Z et en X (Nose Vector 3 pour l'outil
+ * extérieur, 2 pour la barre à aléser, figures p. 11-8 et 11-9). Sur une droite parallèle à un axe, cela ne
+ * change rien ; sur un cône ou un arc, l'outil laisse de la matière, comme sur la vraie machine : c'est ce
+ * que corrige la compensation G41/G42 (p. 11-7).
  */
 import type { Pos } from './machine';
 import type { PhysicalTool } from './tools';
@@ -66,23 +74,48 @@ interface CutZone {
   /** Mode : 'outside' = on enlève au-dessus du rayon r ; 'inside' = on enlève en dessous. */
   mode: 'outside' | 'inside';
   r: number;
+  /**
+   * Rayon de bec (0 = outil pointu). Entre z0 et z0 + nose, le rayon de coupe suit l'arc du bec :
+   * plus haut que r pour un outil extérieur, plus bas pour un outil intérieur.
+   */
+  nose: number;
 }
+
+/** Outils dont le bec rond est simulé (les autres gardent une pointe vive : gorge, filetage, foret). */
+const ROUND_NOSE = new Set(['turning', 'finishing', 'boring']);
 
 /** Longueur de l'arête de coupe utile d'un outil extérieur, au-delà le porte-outil frotterait. */
 const INSERT_LENGTH: Record<string, number> = { turning: 10, finishing: 8, threading: 6 };
 
 function zoneFor(tool: PhysicalTool, tip: Pos, length: number): CutZone {
   const r = Math.abs(tip.x) / 2;
+  const nose = ROUND_NOSE.has(tool.shape) ? tool.noseRadius : 0;
   switch (tool.shape) {
     case 'grooving':
-      return { z0: tip.z - tool.size, z1: tip.z, mode: 'outside', r };
+      return { z0: tip.z - tool.size, z1: tip.z, mode: 'outside', r, nose: 0 };
     case 'drill':
-      return { z0: tip.z, z1: length, mode: 'inside', r: tool.size / 2 + r };
+      return { z0: tip.z, z1: length, mode: 'inside', r: tool.size / 2 + r, nose: 0 };
     case 'boring':
-      return { z0: tip.z, z1: length, mode: 'inside', r };
+      return { z0: tip.z, z1: length, mode: 'inside', r, nose };
     default:
-      return { z0: tip.z, z1: length, mode: 'outside', r };
+      return { z0: tip.z, z1: length, mode: 'outside', r, nose };
   }
+}
+
+/**
+ * Rayon jusqu'où l'outil enlève la matière dans la tranche i.
+ * Pointe vive : le rayon de la pointe partout. Bec rond de rayon R (centre à z0 + R) : dans les tranches
+ * situées entre la pointe et le centre du bec, l'arc du bec est à « R − √(R² − d²) » du rayon de la pointe,
+ * où d est la distance en Z au centre du bec.
+ */
+function cutRadius(zone: CutZone, i: number): number {
+  const R = zone.nose;
+  if (R <= 0) return zone.r;
+  const z = (i + 0.5) * CELL; // milieu de la tranche
+  const d = zone.z0 + R - z; // distance au centre du bec, en Z
+  if (d <= 0) return zone.r; // au-delà du centre : le bas du bec, à la hauteur de la pointe
+  const lift = R - Math.sqrt(Math.max(0, R * R - Math.min(d, R) * Math.min(d, R)));
+  return zone.mode === 'outside' ? zone.r + lift : Math.max(0, zone.r - lift);
 }
 
 /**
@@ -99,17 +132,18 @@ export function cut(s: Stock, tool: PhysicalTool, tip: Pos, apply: boolean): num
     const out = s.outer[i];
     const inn = s.inner[i];
     if (out <= inn) continue; // tranche déjà vide
+    const rc = cutRadius(zone, i);
     if (zone.mode === 'outside') {
-      if (out <= zone.r) continue;
-      const newOut = Math.max(zone.r, inn);
+      if (out <= rc) continue;
+      const newOut = Math.max(rc, inn);
       removed += (out - newOut) * CELL;
       if (apply) {
         s.outer[i] = newOut;
         if (newOut <= inn) s.outer[i] = s.inner[i] = 0;
       }
     } else {
-      if (inn >= zone.r) continue;
-      const newIn = Math.min(zone.r, out);
+      if (inn >= rc) continue;
+      const newIn = Math.min(rc, out);
       removed += (newIn - inn) * CELL;
       if (apply) {
         s.inner[i] = newIn;

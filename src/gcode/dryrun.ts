@@ -25,7 +25,18 @@ export interface PathSeg {
   line: number;
   /** Filetage ou taraudage (mouvement lié à la broche). */
   sync?: boolean;
+  /**
+   * Couleur choisie par M1000-M1015 pour les mouvements d'avance (0 = M1000 … 15 = M1015).
+   * Absente = couleur par défaut du simulateur. Les rapides G0 gardent toujours leur couleur (p. 12-16).
+   */
+  color?: number;
 }
+
+/** Couleurs du tableau p. 12-16 (M1000 = index 0 … M1015 = index 15), en valeurs CSS. */
+export const GRAPH_COLORS = [
+  'black', 'navy', 'green', 'teal', 'orange', 'blue', 'lime', 'aqua',
+  'maroon', 'purple', 'olive', 'gray', 'red', 'fuchsia', 'yellow', 'white',
+];
 
 /** Ce que le programme a demandé jusqu'à une ligne donnée (pour reprendre au milieu). */
 export interface Snapshot {
@@ -87,6 +98,8 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
   const stations = ctx.settings.toolStations;
   let seconds = 0;
   let tool = st.tool;
+  /** Couleur du tracé d'avance en cours (M1000-M1015), undefined = défaut. */
+  let color: number | undefined;
   const until = Math.min(opts.until ?? lines.length, lines.length);
 
   /** Pointe réelle de l'outil `tool` pour une position du chariot. */
@@ -149,7 +162,10 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
       switch (a.type) {
         case 'move': {
           const to = { x: a.x, z: a.z };
-          segs.push(a.sync ? { from: tip(from), to: tip(to), rapid: a.rapid, line: i, sync: true } : { from: tip(from), to: tip(to), rapid: a.rapid, line: i });
+          const seg: PathSeg = { from: tip(from), to: tip(to), rapid: a.rapid, line: i };
+          if (a.sync) seg.sync = true;
+          if (!a.rapid && color !== undefined) seg.color = color;
+          segs.push(seg);
           const dist = Math.hypot(to.x - from.x, to.z - from.z);
           if (a.rapid) seconds += (dist / opts.rapidRate) * 60;
           else if (a.feed) {
@@ -176,6 +192,9 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
           break;
         case 'range':
           snap.range = a.range;
+          break;
+        case 'graphColor':
+          color = a.color;
           break;
         case 'end':
           ended = true;

@@ -11,6 +11,9 @@
  * Ajout phase 3 : M41 M42 M43 (gamme de broche, manuel p. 12-5), selon le réglage « Choix de la gamme ».
  * Ajout phase 4 : G32 (filetage, p. 11-6), cycles G70-G76 (p. 11-12 à 11-21), G80, G83-G85 (p. 11-21, 11-22),
  * G90 G92 G94 (p. 11-22 à 11-26), M98/M99 (p. 12-7), mots O, Q, L, D, A, E (p. 10-1 à 10-3).
+ * Ajout phase 5 (niveau 3 du plan) : G10 (p. 11-5), G22/G23 (p. 11-5, 5-9), G28 par point intermédiaire,
+ * G29, G30 et points de retour 1 à 4 (p. 11-5, 11-6, 5-6), G40/G41/G42 (p. 11-7 à 11-9, compensation.ts),
+ * G52 (p. 11-10), M29 (p. 12-4), M102 (p. 12-8), M108/M109 (p. 12-9), M1000-M1015 (p. 12-16).
  * La géométrie des cycles est dans cycles.ts, le déroulement (sous-programmes, sauts) dans flow.ts.
  * Sources : manuel chap. 10 (mots), chap. 11 (codes G, p. 11-1 à 11-27), chap. 12 (codes M).
  *
@@ -24,7 +27,8 @@ import type { CycleParams, Range, Settings, Units } from '../machine/settings';
 import * as C from './cycles';
 import type { Flow, ProgramView } from './flow';
 import { MM_PER_IN } from '../machine/settings';
-import { totalOffset, ToolLibrary } from '../machine/tools';
+import { totalOffset, ToolLibrary, ToolRow } from '../machine/tools';
+import { CompState, centerFromTip, dir, noseVector, offsetPath, tipFromCenter } from './compensation';
 
 /** Codes modaux en cours (manuel p. 11-1 : groupes et valeurs par défaut marquées « * »). */
 export interface Modal {
@@ -66,8 +70,21 @@ export type Action =
   | { type: 'shift'; shift: Pos }
   | { type: 'modal'; modal: Modal }
   | { type: 'stop'; optional: boolean }
-  | { type: 'end' }
-  | { type: 'comment'; text: string };
+  /** M02/M30 ; `restart` = M102 : on repart du début sans attendre CYCLE START (p. 12-8). */
+  | { type: 'end'; restart?: boolean }
+  | { type: 'comment'; text: string }
+  /** G10 P1-P99 : change une ligne de la table d'outils (p. 11-5). */
+  | { type: 'offsetRow'; row: number; patch: Partial<ToolRow> }
+  /** G10 P1000+n : change un paramètre machine des cycles (p. 11-5, chap. 14). */
+  | { type: 'param'; key: keyof CycleParams; value: number | boolean }
+  /** G22 avec des limites : elles sont gardées dans l'écran F3 Work Envelope (p. 5-9). Coordonnées du chariot. */
+  | { type: 'envelope'; plus: Pos; minus: Pos }
+  /** G52 : décalage local de tous les repères (p. 11-10), mm, X en diamètre. */
+  | { type: 'local'; local: Pos }
+  /** M108 (true) / M109 (false) : correction d'avance (feed) et de broche (spindle) (p. 12-9). */
+  | { type: 'overrides'; feed?: boolean; spindle?: boolean }
+  /** M1000-M1015 : couleur des avances dans F8 Graph (p. 12-16), 0 à 15. */
+  | { type: 'graphColor'; color: number };
 
 /** Ce que l'interpréteur lit de la machine (sans la modifier). */
 export interface Context {
@@ -75,8 +92,15 @@ export interface Context {
   library: ToolLibrary;
   /** Origines des repères G54..G59, en coordonnées du chariot. */
   wcs: Pos[];
-  /** Point de référence G28 = origine machine, en coordonnées du chariot. */
+  /** Origine machine, en coordonnées du chariot (0 des positions G53). */
   home: Pos;
+  /**
+   * Points de retour 1 à 4 (G28 = 1, G30 = 2, G30 P3, G30 P4), en coordonnées du chariot (p. 5-6).
+   * Absent : tous à l'origine machine.
+   */
+  returns?: Pos[];
+  /** Limites de l'enveloppe de travail G22 (écran F3 Work Envelope, p. 5-9), en coordonnées du chariot. */
+  envelope?: { plus: Pos; minus: Pos };
   /** Programme en cours, pour les cycles G70-G73 qui citent des blocs N (absent en MDI). */
   program?: ProgramView;
 }
@@ -130,7 +154,40 @@ export interface ProgState {
   shift: Pos;
   /** Valeurs modales des cycles (créées au premier cycle si absentes). */
   cycle?: CycleModal;
+  /** Compensation de rayon G41/G42 en cours (absente ou null = G40, défaut p. 11-1). */
+  comp?: CompState | null;
+  /** Vrai juste après un G40 sans mouvement : le mouvement suivant ne doit pas être un arc (message 603). */
+  afterG40?: boolean;
+  /** Décalage local G52 (mm, X en diamètre), commun à tous les repères (p. 11-10). */
+  local?: Pos;
+  /** Point intermédiaire du dernier G28/G30 (coordonnées du chariot), pour G29 (p. 11-6). */
+  mid?: Pos | null;
+  /** G22 actif : les mouvements programmés restent dans l'enveloppe (p. 11-5). */
+  envelope?: boolean;
+  /** M29 P1 : taraudage à gauche pour G84 (p. 12-4). */
+  tapLeft?: boolean;
 }
+
+/** Nombre de lignes lues à l'avance pour la compensation (« Cutter Comp Look-ahead », p. 8-5 ; 10 = choix du simulateur). */
+const LOOKAHEAD = 10;
+/** Codes qui arrêtent la lecture à l'avance : après eux, plus de direction connue pour la compensation. */
+const G_STOP_LOOKAHEAD = new Set([10, 22, 23, 28, 29, 30, 32, 40, 50, 52, 53, 70, 71, 72, 73, 74, 75, 76, 83, 84, 85, 90, 92, 94]);
+/** Paramètres machine que G10 P1000+n peut changer (ceux des cycles, chap. 14) : n → champ, nature. */
+const G10_PARAMS: Record<number, { key: keyof CycleParams; kind: 'length' | 'number' | 'bool' }> = {
+  43: { key: 'depth', kind: 'length' },
+  44: { key: 'escape', kind: 'length' },
+  49: { key: 'threadChamfer', kind: 'number' },
+  50: { key: 'threadFinishCount', kind: 'number' },
+  51: { key: 'threadAngle', kind: 'number' },
+  52: { key: 'threadMinDepth', kind: 'length' },
+  53: { key: 'threadAllowance', kind: 'length' },
+  58: { key: 'escapeAngle', kind: 'number' },
+  73: { key: 'peckRetract', kind: 'length' },
+  83: { key: 'drillClearance', kind: 'length' },
+  245: { key: 'impliedThresholdIn', kind: 'number' },
+  246: { key: 'impliedThresholdMm', kind: 'number' },
+  247: { key: 'g70SinglePass', kind: 'bool' },
+};
 
 /** Cycles « une fois » (groupe B, manuel p. 11-1). */
 const G_CYCLES = new Set([70, 71, 72, 73, 74, 75, 76, 83, 84, 85]);
@@ -138,20 +195,23 @@ const G_CYCLES = new Set([70, 71, 72, 73, 74, 75, 76, 83, 84, 85]);
 const G_NOT_IN_PROFILE = new Set([28, 50, 53, 32, 70, 71, 72, 73, 74, 75, 76, 83, 84, 85, 90, 92, 94]);
 
 const G_DONE = new Set([
-  0, 1, 2, 3, 4, 20, 21, 28, 32, 40, 50, 53, 54, 55, 56, 57, 58, 59, 70, 71, 72, 73, 74, 75, 76, 80, 83, 84, 85, 90, 92, 94, 96, 97, 98, 99,
+  0, 1, 2, 3, 4, 10, 20, 21, 22, 23, 28, 29, 30, 32, 40, 41, 42, 50, 52, 53, 54, 55, 56, 57, 58, 59, 70, 71, 72, 73, 74, 75, 76, 80, 83,
+  84, 85, 90, 92, 94, 96, 97, 98, 99,
 ]);
 /** Codes G prévus plus tard, avec la phase où ils arrivent. */
 const G_LATER: Record<number, string> = {
-  10: 'phase 5', 22: 'phase 5', 23: 'phase 5', 29: 'phase 5', 30: 'phase 5', 41: 'phase 5', 42: 'phase 5',
-  52: 'phase 5', 65: 'phase 5',
+  65: 'la 2e partie de la phase 5 (variables et macros)',
 };
-const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 30, 41, 42, 43, 98, 99]);
+const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 29, 30, 41, 42, 43, 98, 99, 102, 108, 109]);
 /** M41, M42, M43 : choix de la gamme de broche (manuel p. 12-5). */
 const M_RANGE: Record<number, Range> = { 41: 'L', 42: 'M', 43: 'H' };
 /** Codes M du manuel (p. 12-1) non simulés ou prévus plus tard. */
-const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 26, 29, 32, 33, 34, 35, 46, 47, 50, 51, 91, 92, 93, 94, 95]);
-/** Lettres lues (manuel p. 10-1). E = pas de filetage ; O = numéro de programme ; Q, L, D, A = paramètres des cycles. */
-const ALLOWED = new Set(['G', 'M', 'N', 'O', 'F', 'E', 'S', 'T', 'X', 'Z', 'U', 'W', 'I', 'K', 'R', 'P', 'Q', 'L', 'D', 'A']);
+const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 26, 32, 33, 34, 35, 46, 47, 50, 51, 91, 92, 93, 94, 95]);
+/**
+ * Lettres lues (manuel p. 10-1). E = pas de filetage ; O = numéro de programme ; Q, L, D, A = paramètres des cycles ;
+ * J = limite − de G22 (p. 11-5, seul usage sur ce tour).
+ */
+const ALLOWED = new Set(['G', 'M', 'N', 'O', 'F', 'E', 'S', 'T', 'X', 'Z', 'U', 'W', 'I', 'J', 'K', 'R', 'P', 'Q', 'L', 'D', 'A']);
 
 export class Interpreter {
   /** Avertissements de la dernière ligne (le programme continue). */
@@ -190,6 +250,17 @@ export class Interpreter {
     if (ms.length > 1) throw new GcodeError(506, 'Only 1 M code per line', 'Un seul code M par ligne. [manuel p. 12-1 ; chap. 15, message 506]');
     for (const mm of ms) checkM(mm);
     const tWord = one(w, 'T');
+    // G40 / G41 / G42 : le dernier écrit gagne (même groupe D, p. 11-1, 11-2).
+    const compG = [...gs].reverse().find((g) => g === 40 || g === 41 || g === 42);
+    // « G41 T03 » (exemple p. 11-7) : un T de 1 ou 2 chiffres sur la ligne G41/G42 désigne le correcteur dont on
+    // prend le rayon de bec, sans changer d'outil (interprétation du simulateur).
+    const compT = (compG === 41 || compG === 42) && tWord && Math.round(tWord.value) < 100 ? Math.round(tWord.value) : null;
+    if (gs.includes(10) && gs.some((g) => g !== 10)) {
+      throw new GcodeError(null, 'G10 alone on line', 'G10 s\'écrit seul sur sa ligne : ses X, Z, R, Q sont des valeurs de table, pas un mouvement. [manuel p. 11-5 ; choix du simulateur]');
+    }
+    if (has(w, 'J') && !gs.includes(22)) {
+      throw new GcodeError(504, 'Invalid parameter on line', 'J ne sert sur ce tour qu\'à G22 (limite − de l\'enveloppe). [manuel p. 11-5]');
+    }
     if (tWord && ms.length) {
       throw new GcodeError(null, 'M function not allowed with T', 'Un code M ne peut pas être sur la même ligne qu\'un changement d\'outil T. [manuel p. 12-1]');
     }
@@ -232,7 +303,10 @@ export class Interpreter {
     out.push({ type: 'modal', modal: { ...modal } });
 
     // --- 2. Outil : T = Tttoo (manuel p. 10-2). ---
-    if (tWord) {
+    if (tWord && compT === null) {
+      if (st.comp && compG !== 40) {
+        throw new GcodeError(328, 'Cutter comp error: job cancelled', 'Changement d\'outil pendant la compensation de rayon : écrivez G40 (avec un mouvement de dégagement) avant le T. [manuel p. 11-7 ; chap. 15, message 328]');
+      }
       const v = Math.round(tWord.value);
       const tool = Math.floor(v / 100);
       const offset = v % 100;
@@ -257,6 +331,11 @@ export class Interpreter {
       out.push({ type: 'speed', s: s.value, css: modal.css });
     }
 
+    // M1000-M1015 (couleur du tracé F8) : jamais avec un autre code M sur la même ligne (p. 12-16).
+    if (ms.length > 1 && ms.some((x) => x >= 1000 && x <= 1015)) {
+      throw new GcodeError(null, 'M1000-M1015 must be alone', 'M1000 à M1015 ne peuvent pas être sur la même ligne qu\'un autre code M. [manuel p. 12-16]');
+    }
+
     // --- 4. M avant le mouvement. La gamme (M41-M43) passe avant la mise en route de la broche. ---
     const mRange = ms.find((x) => M_RANGE[x] !== undefined);
     if (mRange !== undefined) {
@@ -275,8 +354,25 @@ export class Interpreter {
     if (has(w, 'X') && has(w, 'U')) throw new GcodeError(504, 'Invalid parameter on line', 'X et U ensemble : choisissez absolu (X) ou incrémental (U). [manuel p. 10-3]');
     if (has(w, 'Z') && has(w, 'W')) throw new GcodeError(504, 'Invalid parameter on line', 'Z et W ensemble : choisissez absolu (Z) ou incrémental (W). [manuel p. 10-3]');
 
-    if (gs.includes(28)) {
-      out.push(...this.g28(w, scale));
+    // Compensation de rayon : G40 annule (sur le mouvement de la ligne s'il y en a un), G41/G42 l'arment.
+    const cancelling = compG === 40 && !!st.comp;
+    if (compG === 40 && !hasAxis) {
+      if (st.comp) st.afterG40 = true;
+      st.comp = null;
+    }
+    if (compG === 41 || compG === 42) this.startComp(compG, compT);
+    if (st.comp && !cancelling) this.checkCompAllowed(gs, ms, hasAxis);
+
+    if (gs.includes(10)) {
+      out.push(...this.g10(w, scale));
+    } else if (gs.includes(22) || gs.includes(23)) {
+      out.push(...this.g22(gs.includes(22), w, scale));
+    } else if (gs.includes(28) || gs.includes(30)) {
+      out.push(...this.g28(w, scale, gs.includes(30)));
+    } else if (gs.includes(29)) {
+      out.push(...this.g29(w, scale));
+    } else if (gs.includes(52)) {
+      out.push(this.g52(w, scale));
     } else if (g50 && (has(w, 'X') || has(w, 'Z'))) {
       out.push(this.g50(w, scale));
     } else if (g50 && !s) {
@@ -288,7 +384,22 @@ export class Interpreter {
       const g = [...gs].reverse().find((x) => G_CYCLES.has(x))!;
       out.push(...this.cycle(g, w, scale));
     } else if (hasAxis && !(dwell && !has(w, 'P'))) {
-      out.push(...this.motion(w, scale));
+      const from = { ...st.pos };
+      const arc = modal.motion === 2 || modal.motion === 3;
+      if ((cancelling || st.afterG40) && arc) {
+        throw new GcodeError(603, 'Arc as first uncomp. move', 'Le premier mouvement après G40 doit être une droite (G00 ou G01), pas un arc. [manuel chap. 15, message 603]');
+      }
+      st.afterG40 = false;
+      const raw = this.motion(w, scale);
+      if (cancelling) {
+        // Mouvement d'annulation : la pointe théorique revient sur le point programmé (choix du simulateur).
+        st.comp = null;
+        out.push(...raw);
+      } else if (st.comp) {
+        out.push(...this.compensate(from, raw));
+      } else {
+        out.push(...raw);
+      }
     }
 
     // --- 6. M après le mouvement. ---
@@ -298,6 +409,13 @@ export class Interpreter {
     if (mAfter === 0) out.push({ type: 'stop', optional: false });
     if (mAfter === 1) out.push({ type: 'stop', optional: true });
     if (mAfter === 2 || mAfter === 30) out.push({ type: 'end' });
+    if (mAfter === 102) out.push({ type: 'end', restart: true });
+    if (mAfter === 29) {
+      // M29 : sens du taraudage de G84 ; P1 = à gauche (p. 12-4).
+      st.tapLeft = Math.round(one(w, 'P')?.value ?? 0) === 1;
+    }
+    if (mAfter === 108 || mAfter === 109) out.push(this.overrides(mAfter, w));
+    if (mAfter !== undefined && mAfter >= 1000 && mAfter <= 1015) out.push({ type: 'graphColor', color: mAfter - 1000 });
     // M98 / M99 : le changement de ligne est fait par le lecteur de programme (flow.ts), après les mouvements.
     if (mAfter === 98) {
       const pw = one(w, 'P');
@@ -324,7 +442,8 @@ export class Interpreter {
   private origin(): Pos {
     const o = this.ctx.wcs[this.st.modal.wcs] ?? { x: 0, z: 0 };
     const off = totalOffset(this.ctx.library, this.st.offset);
-    return { x: o.x + this.st.shift.x + off.x, z: o.z + this.st.shift.z + off.z };
+    const loc = this.st.local ?? { x: 0, z: 0 };
+    return { x: o.x + this.st.shift.x + loc.x + off.x, z: o.z + this.st.shift.z + loc.z + off.z };
   }
 
   /** Cible du chariot pour les mots X/Z (absolus) ou U/W (incrémentaux) de la ligne. */
@@ -351,6 +470,14 @@ export class Interpreter {
     }
     if (p.z > s.zMax + eps || p.z < s.zMin - eps) {
       throw new GcodeError(907, 'Z axis travel exceeded on line', 'Le mouvement sortirait de la course Z. Vérifiez le programme, l\'origine pièce ou le correcteur d\'outil. [manuel chap. 15, message 907]');
+    }
+    // G22 : enveloppe de travail, seulement pour les mouvements programmés (p. 11-5 et 5-9).
+    const env = this.ctx.envelope;
+    if (this.st.envelope && env) {
+      const axis = p.x > env.plus.x + eps || p.x < env.minus.x - eps ? 'X' : p.z > env.plus.z + eps || p.z < env.minus.z - eps ? 'Z' : null;
+      if (axis) {
+        throw new GcodeError(null, `${axis} axis work envelope exceeded`, `Le mouvement sortirait de l'enveloppe de travail G22 en ${axis} (limites de F1 Setup ► F1 Part ► F9 ► F3 Work Envelope). G23 la désactive. [manuel p. 11-5 et 5-9]`);
+      }
     }
   }
 
@@ -596,7 +723,7 @@ export class Interpreter {
       if (gs.includes(4)) continue; // temporisation ignorée dans un profil
       const bad = gs.find((g) => G_NOT_IN_PROFILE.has(g));
       if (bad !== undefined) throw new GcodeError(null, `G${bad} not allowed in profile`, `G${pad(bad)} n'a pas sa place dans le profil d'un cycle ${name} (ligne ${i + 1}) : le profil ne contient que des G00/G01/G02/G03. [choix du simulateur]`);
-      if (gs.includes(41) || gs.includes(42)) throw new GcodeError(null, 'Cutter compensation not simulated', 'G41/G42 dans un profil : la compensation de rayon arrive en phase 5. [manuel p. 11-7]');
+      if (gs.includes(41) || gs.includes(42)) throw new GcodeError(605, 'Canned cycle not allowed on line', `G41/G42 dans le profil d'un cycle ${name} : la compensation de rayon ne s'utilise pas avec les cycles. Pour finir un profil compensé, écrivez-le en G01/G02/G03 après un G42. [manuel chap. 15, message 605]`);
       const text = words.map((x) => x.raw).join(' ');
       if (!text) continue;
       const actions = sub.block(text);
@@ -798,21 +925,274 @@ export class Interpreter {
     }
     const steps = C.holeCycle(g, start, {
       r: end.x / 2, rPlane, zEnd: end.z, peck: Math.abs((one(w, 'Q')?.value ?? 0) * scale),
-      clearance: this.ctx.settings.cycles.drillClearance, tapLead: this.st.modal.f,
+      clearance: this.ctx.settings.cycles.drillClearance, tapLead: this.st.modal.f, leftHand: !!this.st.tapLeft,
     });
     return this.stepsToActions(steps);
   }
 
-  /** G28 : retour au point de référence par un point intermédiaire (manuel p. 11-5). */
-  private g28(w: Word[], scale: number): Action[] {
+  /** Point de retour n (1 à 4), en coordonnées du chariot (p. 5-6) ; origine machine par défaut. */
+  private returnPoint(n: number): Pos {
+    return this.ctx.returns?.[n - 1] ?? this.ctx.home;
+  }
+
+  /**
+   * G28 (point de retour 1) et G30 (point 2, ou P1 à P4), par un point intermédiaire (manuel p. 11-5, 11-6).
+   * Seuls les axes cités vont au point de retour ; sans axe, X et Z y vont directement. Le point
+   * intermédiaire (ou la position de départ s'il n'y en a pas) est gardé pour G29.
+   */
+  private g28(w: Word[], scale: number, g30: boolean): Action[] {
+    let n = 1;
+    if (g30) {
+      const pw = one(w, 'P');
+      n = pw ? Math.round(pw.value) : 2;
+      if (n < 1 || n > 4) {
+        throw new GcodeError(901, 'Ref. point invalid on line', 'G30 P… : P1 à P4 (points de retour du menu F1 Setup ► F1 Part ► F9 ► F1). Sans P, G30 = point 2. [manuel p. 11-6 ; chap. 15, message 901]');
+      }
+    }
     const axes = { x: has(w, 'X') || has(w, 'U'), z: has(w, 'Z') || has(w, 'W') };
     const out: Action[] = [];
-    const home = this.ctx.home;
-    if (!axes.x && !axes.z) return [this.moveTo({ ...home }, true)];
+    const ref = this.returnPoint(n);
+    if (!axes.x && !axes.z) {
+      this.st.mid = { ...this.st.pos };
+      return [this.moveTo({ ...ref }, true)];
+    }
     const mid = this.target(w, scale);
     out.push(this.moveTo(mid, true));
-    out.push(this.moveTo({ x: axes.x ? home.x : mid.x, z: axes.z ? home.z : mid.z }, true));
+    this.st.mid = { ...mid };
+    out.push(this.moveTo({ x: axes.x ? ref.x : mid.x, z: axes.z ? ref.z : mid.z }, true));
     return out;
+  }
+
+  /** G29 : retour au point intermédiaire du dernier G28/G30, puis à la cote donnée s'il y en a une (p. 11-6). */
+  private g29(w: Word[], scale: number): Action[] {
+    const mid = this.st.mid;
+    if (!mid) {
+      throw new GcodeError(902, 'No prior G28 or G30 on line', 'G29 revient au point intermédiaire du dernier G28 ou G30 : il faut un G28 ou un G30 avant. [manuel p. 11-6 ; chap. 15, message 902]');
+    }
+    const out = [this.moveTo({ ...mid }, true)];
+    if (has(w, 'X') || has(w, 'Z') || has(w, 'U') || has(w, 'W')) out.push(this.moveTo(this.target(w, scale), true));
+    return out;
+  }
+
+  /** G52 : décalage local, non cumulatif ; un axe non cité garde son décalage ; G52 X0 Z0 annule (p. 11-10). */
+  private g52(w: Word[], scale: number): Action {
+    if (has(w, 'U') || has(w, 'W')) throw new GcodeError(504, 'Invalid parameter on line', 'G52 attend X et/ou Z (le décalage), pas U/W. [manuel p. 11-10]');
+    const local = { ...(this.st.local ?? { x: 0, z: 0 }) };
+    const x = one(w, 'X');
+    const z = one(w, 'Z');
+    if (!x && !z) this.warnings.push('G52 sans X ni Z : rien ne change (G52 X0 Z0 annule le décalage). [manuel p. 11-10]');
+    if (x) local.x = x.value * scale;
+    if (z) local.z = z.value * scale;
+    this.st.local = local;
+    return { type: 'local', local };
+  }
+
+  /**
+   * G10 (p. 11-5) : P1 à P99 = ligne de la table d'outils (X, Z correcteurs, R rayon de bec, Q nose vector) ;
+   * P1000 + n = paramètre machine n, valeur R (seuls les paramètres des cycles sont simulés).
+   * Les valeurs suivent l'unité du programme (G20/G21) ; X en diamètre.
+   */
+  private g10(w: Word[], scale: number): Action[] {
+    const pw = one(w, 'P');
+    if (!pw) throw new GcodeError(705, 'G10 error: No D, H, or P', 'G10 P… : P1 à P99 = numéro de correcteur, P1000 + n = paramètre machine n. [manuel p. 11-5 ; chap. 15, message 705]');
+    if (has(w, 'U') || has(w, 'W')) throw new GcodeError(504, 'Invalid parameter on line', 'G10 attend des valeurs absolues X, Z, R, Q (pas U/W). [manuel p. 11-5]');
+    const p = Math.round(pw.value);
+    if (p >= 1000) {
+      const n = p - 1000;
+      const def = G10_PARAMS[n];
+      if (!def) throw new GcodeError(704, 'G10 error: invalid P', `Paramètre ${n} : non simulé. G10 peut changer les paramètres des cycles : ${Object.keys(G10_PARAMS).join(', ')}. [manuel p. 11-5, chap. 14]`);
+      const rw = one(w, 'R');
+      if (!rw) throw new GcodeError(701, 'G10 error: no R-value', `G10 P${p} : la valeur du paramètre se donne par R (ex. G10 P1073 R0.05). [manuel p. 11-5 ; chap. 15, message 701]`);
+      const value = def.kind === 'bool' ? rw.value !== 0 : def.kind === 'length' ? Math.abs(rw.value) * scale : rw.value;
+      const cycles = { ...this.ctx.settings.cycles, [def.key]: value };
+      this.ctx = { ...this.ctx, settings: { ...this.ctx.settings, cycles } };
+      return [{ type: 'param', key: def.key, value }];
+    }
+    const rows = this.ctx.library.rows;
+    if (p < 1 || p > rows.length) throw new GcodeError(704, 'G10 error: invalid P', `G10 P${p} : la table a les correcteurs 1 à ${rows.length}. [manuel p. 11-5 ; chap. 15, message 704]`);
+    const patch: Partial<ToolRow> = {};
+    const x = one(w, 'X');
+    const z = one(w, 'Z');
+    const rw = one(w, 'R');
+    const q = one(w, 'Q');
+    if (x) patch.xOffset = x.value * scale;
+    if (z) patch.zOffset = z.value * scale;
+    if (rw) {
+      if (rw.value < 0) throw new GcodeError(504, 'Invalid parameter on line', 'Rayon de bec négatif. [manuel p. 11-5]');
+      patch.noseRadius = rw.value * scale;
+    }
+    if (q) {
+      const v = Math.round(q.value);
+      if (v < 0 || v > 9) throw new GcodeError(504, 'Invalid parameter on line', 'Nose Vector : 0 à 9 (figures p. 11-9). [manuel p. 11-5]');
+      patch.noseVector = v;
+    }
+    if (!x && !z && !rw && !q) throw new GcodeError(701, 'G10 error: no R-value', `G10 P${p} : donnez au moins X, Z, R (rayon de bec) ou Q (nose vector). [manuel p. 11-5 ; chap. 15, message 701]`);
+    const lib = { ...this.ctx.library, rows: rows.map((row, i) => (i === p - 1 ? { ...row, ...patch } : row)) };
+    this.ctx = { ...this.ctx, library: lib };
+    return [{ type: 'offsetRow', row: p, patch }];
+  }
+
+  /**
+   * G22 / G23 : enveloppe de travail (p. 11-5, 5-9). Limites en coordonnées machine (0 = origine machine,
+   * comme G53) : X et Z = limites +, I et J = limites − (le manuel écrit « I, J » ; sur un tour on accepte aussi K
+   * pour Z−). X et I en diamètre, comme le reste du programme (choix du simulateur). Sans valeur, G22 reprend les
+   * limites gardées.
+   */
+  private g22(on: boolean, w: Word[], scale: number): Action[] {
+    if (!on) {
+      this.st.envelope = false;
+      return [];
+    }
+    const home = this.ctx.home;
+    const s = this.ctx.settings;
+    const env = this.ctx.envelope ?? { plus: { x: s.xMaxDia, z: s.zMax }, minus: { x: s.xMinDia, z: s.zMin } };
+    const plus = { ...env.plus };
+    const minus = { ...env.minus };
+    const x = one(w, 'X');
+    const z = one(w, 'Z');
+    const i = one(w, 'I');
+    const jk = one(w, 'J') ?? one(w, 'K');
+    if (x) plus.x = home.x + x.value * scale;
+    if (z) plus.z = home.z + z.value * scale;
+    if (i) minus.x = home.x + i.value * scale;
+    if (jk) minus.z = home.z + jk.value * scale;
+    if (plus.x < minus.x || plus.z < minus.z) throw new GcodeError(504, 'Invalid parameter on line', 'G22 : chaque limite + doit être plus grande que la limite − (X > I, Z > J). [manuel p. 11-5]');
+    this.st.envelope = true;
+    // L'enveloppe doit contenir la position actuelle, sinon tout mouvement serait refusé.
+    const here = this.st.pos;
+    if (here.x > plus.x + 1e-6 || here.x < minus.x - 1e-6 || here.z > plus.z + 1e-6 || here.z < minus.z - 1e-6) {
+      this.warnings.push('G22 : la position actuelle est hors de l\'enveloppe ; le prochain mouvement doit y rentrer. [manuel p. 11-5]');
+    }
+    if (!x && !z && !i && !jk) return [];
+    this.ctx = { ...this.ctx, envelope: { plus, minus } };
+    return [{ type: 'envelope', plus, minus }];
+  }
+
+  /** M108 / M109 /1 (avance) /2 (broche) ; sans argument : les deux (choix du simulateur). M109 refusé en MDI (p. 12-9). */
+  private overrides(mm: 108 | 109, w: Word[]): Action {
+    if (mm === 109 && !this.ctx.program) {
+      throw new GcodeError(null, 'M109 not allowed in MDI', 'M109 ne peut pas s\'utiliser en MDI. [manuel p. 12-9]');
+    }
+    const args = (w.find((x) => x.letter === 'M' && x.value === mm)?.slash ?? []).map(Number);
+    if (args.some((a) => a !== 1 && a !== 2)) throw new GcodeError(504, 'Invalid parameter on line', `M${mm}/1 = correction d'avance, /2 = correction de broche. [manuel p. 12-9]`);
+    const both = args.length === 0;
+    const on = mm === 108;
+    const a: Action = { type: 'overrides' };
+    if (both || args.includes(1)) a.feed = on;
+    if (both || args.includes(2)) a.spindle = on;
+    return a;
+  }
+
+  // ---------- compensation de rayon G41 / G42 (compensation.ts) ----------
+
+  /** G41 / G42 : arme la compensation avec le rayon et le nose vector du correcteur (p. 11-7, 4-7, 4-16). */
+  private startComp(g: 41 | 42, compT: number | null) {
+    if (!this.ctx.program) {
+      this.warnings.push('601 Error: no compensation in MDI. G41/G42 sont sans effet en MDI ; le reste de la ligne est exécuté. [manuel chap. 15, message 601]');
+      return;
+    }
+    const side = g === 41 ? 1 : -1;
+    const cur = this.st.comp;
+    if (cur) {
+      if (cur.side !== side) {
+        throw new GcodeError(328, 'Cutter comp error: job cancelled', `G${g} alors que G${cur.side > 0 ? 41 : 42} est actif : écrivez G40 (avec un dégagement) avant de changer de côté. [manuel p. 11-7 ; chap. 15, message 328]`);
+      }
+      return;
+    }
+    const idx = compT ?? this.st.offset;
+    const row = this.ctx.library.rows[idx - 1];
+    if (!row || idx === 0) {
+      throw new GcodeError(328, 'Cutter comp error: job cancelled', `G${g} : aucun correcteur actif. Appelez l'outil avant (ex. T0202) : la compensation prend le rayon de bec de son correcteur. [manuel p. 11-7, 4-16]`);
+    }
+    const rn = row.noseRadius;
+    if (rn <= 0) this.warnings.push(`G${g} : le correcteur ${idx} a un rayon de bec nul (Nose Radius) : la compensation n'a aucun effet. [manuel p. 4-16]`);
+    if (row.noseVector === 0 || row.noseVector === 9) this.warnings.push(`G${g} : Nose Vector ${row.noseVector} du correcteur ${idx} = le programme décrit le centre du bec. Vérifiez la table (OD extérieur = 3 en général). [manuel p. 4-7, 11-9]`);
+    const vec = noseVector(row.noseVector);
+    const tip = { z: this.st.pos.z, r: this.st.pos.x / 2 };
+    this.st.comp = { side, rn, vec, vector: row.noseVector, phase: 'start', center: centerFromTip(tip, { rn, vec }) };
+  }
+
+  /** Codes interdits pendant la compensation (chap. 15, messages 605, 606, 608). */
+  private checkCompAllowed(gs: number[], ms: number[], hasAxis: boolean) {
+    if (gs.some((g) => g === 28 || g === 29 || g === 30)) {
+      throw new GcodeError(608, 'Ref. point move not allowed on line', 'G28, G29, G30 interdits pendant la compensation de rayon : écrivez d\'abord G40 avec un dégagement. [manuel chap. 15, message 608]');
+    }
+    if (gs.includes(53)) throw new GcodeError(606, 'G53 not allowed on line', 'G53 interdit pendant la compensation de rayon (G40 d\'abord). [manuel chap. 15, message 606]');
+    const m = this.st.modal.motion;
+    if (gs.some((g) => G_CYCLES.has(g)) || (hasAxis && (m === 32 || m === 90 || m === 92 || m === 94))) {
+      throw new GcodeError(605, 'Canned cycle not allowed on line', 'Pas de cycle (G32, G70 à G76, G83 à G85, G90, G92, G94) pendant la compensation de rayon : G40 d\'abord. Pour finir un profil compensé, écrivez-le en G01/G02/G03. [manuel chap. 15, message 605]');
+    }
+    void ms;
+  }
+
+  /**
+   * Remplace les mouvements programmés d'une ligne (pointe théorique sur le profil) par ceux du chariot quand le
+   * centre du bec suit la parallèle au profil. `from` = point programmé de départ de la ligne.
+   */
+  private compensate(from: Pos, raw: Action[]): Action[] {
+    const c = this.st.comp!;
+    const moves = raw.filter((a): a is Extract<Action, { type: 'move' }> => a.type === 'move');
+    if (moves.length === 0) return raw;
+    if (c.phase === 'start' && moves.length > 1) {
+      throw new GcodeError(328, 'Cutter comp error: job cancelled', 'Le mouvement qui démarre la compensation (le premier après G41/G42) doit être une droite G00 ou G01, pas un arc. [manuel p. 11-9 ; choix du simulateur]');
+    }
+    const q = [{ z: from.z, r: from.x / 2 }, ...moves.map((a) => ({ z: a.z, r: a.x / 2 }))];
+    const res = offsetPath(q, c.side, c.rn, c.phase === 'start', this.peekNext());
+    if (!res.started) {
+      // Direction suivante inconnue : la pointe reste sur le point programmé, le démarrage se fera au mouvement suivant.
+      c.center = centerFromTip(q[q.length - 1], c);
+      return raw;
+    }
+    c.phase = 'on';
+    const proto = moves[0];
+    const out: Action[] = res.pts.map(({ p }) => {
+      const tip = tipFromCenter(p, c);
+      const pos = { x: tip.r * 2, z: tip.z };
+      this.checkTravel(pos);
+      return proto.rapid ? { type: 'move', rapid: true, x: pos.x, z: pos.z } : { type: 'move', rapid: false, x: pos.x, z: pos.z, feed: proto.feed };
+    });
+    if (res.pts.length) c.center = res.pts[res.pts.length - 1].p;
+    return out;
+  }
+
+  /**
+   * Lecture à l'avance : direction du début du prochain mouvement du programme, ou null s'il n'y en a pas avant
+   * un G40, un cycle, un retour au point de référence, un changement d'outil, un arrêt ou un saut.
+   * Les lignes sont interprétées par une copie de l'interpréteur, sans compensation.
+   */
+  private peekNext(): { z: number; r: number } | null {
+    const prog = this.ctx.program;
+    if (!prog) return null;
+    const sub = new Interpreter({ ...this.ctx, program: undefined }, structuredClone({ ...this.st, comp: null }));
+    let prev = { z: this.st.pos.z, r: this.st.pos.x / 2 };
+    for (let j = prog.line + 1; j < prog.lines.length && j <= prog.line + LOOKAHEAD; j++) {
+      const text = prog.lines[j].replace(/^\s*\//, '');
+      let words: Word[];
+      try {
+        const parsed = parseLine(text);
+        if (parsed.visibleComment !== undefined || parsed.words.length === 0) continue;
+        words = parsed.words;
+      } catch {
+        return null;
+      }
+      const g2 = words.filter((x) => x.letter === 'G').map((x) => x.value);
+      const m2 = words.filter((x) => x.letter === 'M').map((x) => x.value);
+      if (g2.some((g) => G_STOP_LOOKAHEAD.has(g)) || m2.some((m) => [0, 1, 2, 30, 98, 99, 102].includes(m)) || has(words, 'T')) return null;
+      let acts: Action[];
+      try {
+        acts = sub.block(text);
+      } catch {
+        return null;
+      }
+      for (const a of acts) {
+        if (a.type !== 'move') continue;
+        const p = { z: a.z, r: a.x / 2 };
+        const d = dir(prev, p);
+        if (d) return d;
+        prev = p;
+      }
+    }
+    return null;
   }
 
   /** G50 X/Z : la position actuelle prend les valeurs données (manuel p. 11-9 et exemple MDI p. 3-2). */
@@ -822,8 +1202,9 @@ export class Interpreter {
     const shift = { ...this.st.shift };
     const x = one(w, 'X');
     const z = one(w, 'Z');
-    if (x) shift.x = this.st.pos.x - o.x - off.x - x.value * scale;
-    if (z) shift.z = this.st.pos.z - o.z - off.z - z.value * scale;
+    const loc = this.st.local ?? { x: 0, z: 0 };
+    if (x) shift.x = this.st.pos.x - o.x - loc.x - off.x - x.value * scale;
+    if (z) shift.z = this.st.pos.z - o.z - loc.z - off.z - z.value * scale;
     this.st.shift = shift;
     return { type: 'shift', shift };
   }
@@ -858,9 +1239,9 @@ function checkG(g: number) {
 }
 
 function checkM(mm: number) {
-  if (M_DONE.has(mm)) return;
-  if (M_KNOWN.has(mm) || (mm >= 100 && mm <= 1015)) {
-    throw new GcodeError(null, `M${mm} not simulated`, `M${pad(mm)} existe (manuel p. 12-1) mais n'est pas simulé : M98/M99 arrivent en phase 4, les autres touchent l'automate de la machine.`);
+  if (M_DONE.has(mm) || (mm >= 1000 && mm <= 1015)) return;
+  if (M_KNOWN.has(mm) || (mm >= 100 && mm <= 300)) {
+    throw new GcodeError(null, `M${mm} not simulated`, `M${pad(mm)} existe (manuel p. 12-1) mais n'est pas simulé : il commande l'automate, des fichiers, le palpage ou une option de la machine.`);
   }
   throw new GcodeError(503, 'Invalid M function on line', `M${mm} ne fait pas partie de la liste des codes M. [manuel p. 12-1 ; chap. 15, message 503]`);
 }

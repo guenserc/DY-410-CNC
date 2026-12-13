@@ -39,7 +39,17 @@ export function functionKeys(m: Machine): (FKey | null)[] {
   if (s.screen === 'tools' && s.lib) return toolKeys(m);
   if (s.screen === 'partZero') {
     // Menu Part Zero, manuel p. 5-2.
-    if (s.pz.table) return [null, null, null, null, null, null, null, null, null, null];
+    if (s.pz.table) {
+      // Menu WCS Configuration (manuel p. 5-6 à 5-9).
+      const editable = s.pz.table !== 'origins';
+      return [
+        { label: 'Return Pts', action: () => S.pzShowTable(m, 'returns') },
+        { label: 'WCS Origins', action: () => S.pzShowTable(m, 'origins') },
+        { label: 'Work Envel', action: () => S.pzShowTable(m, 'envelope') },
+        null, null, null, null, null, null,
+        editable ? { label: 'Save', action: () => S.pzSaveTable(m) } : null,
+      ];
+    }
     return [
       null, null, null, null, null,
       { label: 'Prev WCS', action: () => m.selectWcs(s.activeWcs - 1) },

@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Machine } from '../machine/machine';
 import { lineErrorText } from '../machine/machine';
 import * as J from '../machine/jobScreens';
-import type { PathSeg } from '../gcode/dryrun';
+import { GRAPH_COLORS, type PathSeg } from '../gcode/dryrun';
 import { useMachine } from './useMachine';
 
 // ===================== F2 Load Job =====================
@@ -257,7 +257,11 @@ export function GraphView({ m }: { m: Machine }) {
         </g>
         <path d={path(skipped)} className="g-skipped" />
         <path d={path(kept.filter((x) => x.rapid))} className="g-rapid" />
-        <path d={path(kept.filter((x) => !x.rapid))} className="g-feed" />
+        <path d={path(kept.filter((x) => !x.rapid && x.color === undefined))} className="g-feed" />
+        {/* Avances recolorées par M1000-M1015 (p. 12-16) : un tracé par couleur utilisée. */}
+        {[...new Set(kept.filter((x) => !x.rapid && x.color !== undefined).map((x) => x.color!))].map((c) => (
+          <path key={c} d={path(kept.filter((x) => !x.rapid && x.color === c))} className="g-feed" style={{ stroke: GRAPH_COLORS[c] }} />
+        ))}
         {lastSeg && <circle cx={X(lastSeg.to.z)} cy={Y(lastSeg.to.x / 2)} r={5} className="g-tool" />}
         <text x={8} y={H - 10} className="g-label">Z+ →</text>
         <text x={8} y={st.xPlusDown ? H - 30 : 20} className="g-label">X+ {st.xPlusDown ? '↓' : '↑'}</text>

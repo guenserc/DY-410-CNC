@@ -345,8 +345,60 @@ export function pzToggleSetAll(m: Machine) {
   m.update({ pz: { ...m.state.pz, setAll: !m.state.pz.setAll } });
 }
 
+/** F9 WCS : ouvre le menu WCS Configuration sur F1 Reference Return Points (p. 5-6), ou le referme. */
 export function pzToggleTable(m: Machine) {
-  m.update({ pz: { ...m.state.pz, table: !m.state.pz.table } });
+  m.update({ pz: { ...m.state.pz, table: m.state.pz.table ? false : 'returns', draft: {} } });
+  if (!m.state.pz.table) return;
+  m.msg('WCS Configuration : valeurs en coordonnées machine, X en RAYON. F1 points de retour, F2 origines, F3 enveloppe G22, F10 Save. [manuel p. 5-6 à 5-9]', 'help');
+}
+
+/** F1 / F2 / F3 du menu WCS Configuration (p. 5-6, 5-7, 5-9). */
+export function pzShowTable(m: Machine, which: 'returns' | 'origins' | 'envelope') {
+  m.update({ pz: { ...m.state.pz, table: which } });
+}
+
+/** Saisie d'une cellule des pages F1 ou F3 (enregistrée par F10 Save). */
+export function pzDraft(m: Machine, key: string, value: string) {
+  m.update({ pz: { ...m.state.pz, draft: { ...(m.state.pz.draft ?? {}), [key]: value } } });
+}
+
+/** Clé d'une cellule : point de retour i (0-3) et axe, ou limite + / − de l'enveloppe et axe. */
+export function returnKey(i: number, axis: 'x' | 'z') {
+  return `r${i}${axis}`;
+}
+export function envelopeKey(side: 'plus' | 'minus', axis: 'x' | 'z') {
+  return `e${side}${axis}`;
+}
+
+/** F10 Save des pages F1 (points de retour) et F3 (enveloppe) : valeurs machine, X en rayon (p. 5-6, 5-9). */
+export function pzSaveTable(m: Machine) {
+  const s = m.state;
+  const d = s.pz.draft ?? {};
+  const read = (key: string, old: number): number | null => {
+    const raw = d[key];
+    if (raw === undefined || raw.trim() === '') return old;
+    const v = Number(raw.trim().replace(',', '.'));
+    return Number.isFinite(v) ? round4(v * unit(m)) : null;
+  };
+  const returns = s.returns.map((p, i) => ({ x: read(returnKey(i, 'x'), p.x), z: read(returnKey(i, 'z'), p.z) }));
+  const env = {
+    plus: { x: read(envelopeKey('plus', 'x'), s.envelope.plus.x), z: read(envelopeKey('plus', 'z'), s.envelope.plus.z) },
+    minus: { x: read(envelopeKey('minus', 'x'), s.envelope.minus.x), z: read(envelopeKey('minus', 'z'), s.envelope.minus.z) },
+  };
+  const all = [...returns.flatMap((p) => [p.x, p.z]), env.plus.x, env.plus.z, env.minus.x, env.minus.z];
+  if (all.some((v) => v === null)) {
+    m.msg('Valeur illisible : tapez un nombre (ex. -12.5). [manuel p. 5-6]', 'help');
+    return;
+  }
+  const num = (p: { x: number | null; z: number | null }) => ({ x: p.x as number, z: p.z as number });
+  const envelope = { plus: num(env.plus), minus: num(env.minus) };
+  if (envelope.plus.x < envelope.minus.x || envelope.plus.z < envelope.minus.z) {
+    m.msg('Enveloppe : la limite + doit être plus grande que la limite −. [manuel p. 5-9]', 'help');
+    return;
+  }
+  m.update({ returns: returns.map(num), envelope, pz: { ...s.pz, draft: {} } });
+  m.saveSetup();
+  m.msg('WCS configuration saved');
 }
 
 /**
