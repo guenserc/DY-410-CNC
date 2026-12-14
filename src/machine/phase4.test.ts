@@ -25,7 +25,7 @@ const ctx = {
 const start = (units: 'mm' | 'in' = 'mm') => ({ pos: { x: 200, z: 300 }, modal: defaultModal(units), tool: 1, offset: 0, shift: { x: 0, z: 0 } });
 
 /** Marche à blanc d'un programme écrit ligne par ligne. */
-function dry(text: string, loadSub?: (n: number) => string[] | null) {
+function dry(text: string, loadSub?: (n: number | string) => string[] | null) {
   return dryRun(text.trim().split('\n'), ctx, start(), { skips: false, range: 'M', rapidRate: 5000, loadSub });
 }
 

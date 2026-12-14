@@ -153,7 +153,7 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
         <h2>Cycles et sous-programmes (phase 4)</h2>
         <ol>
           <li>
-            <b>Exercices guidés</b> : bouton <b>Exercices</b> en haut. Six exercices pas à pas (G90/G94, G71/G70, G75/G83, G76, M98, G42)
+            <b>Exercices guidés</b> : bouton <b>Exercices</b> en haut. Sept exercices pas à pas (G90/G94, G71/G70, G75/G83, G76, M98, G42, variables)
             avec « Vérifier ma pièce ». <span className="src">[plan du simulateur]</span>
           </li>
           <li>
@@ -218,6 +218,46 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
             <b>M29 P1</b> : taraudage à gauche. <b>M109/1/2</b> bloque les potentiomètres d'avance et de broche, <b>M108/1/2</b> les
             libère. <b>M102</b> : fin et redémarrage. <b>M1000</b> à <b>M1015</b> : couleur du tracé F8.
             <span className="src">[manuel p. 12-4, 12-8, 12-9, 12-16]</span>
+          </li>
+        </ol>
+
+        <h2>Variables, macros et menus de la phase 5</h2>
+        <ol>
+          <li>
+            <b>Variables</b> : <code>#100 = 40</code> range une valeur ; <code>G0 X#100</code> ou <code>G1 X[#100+2]</code> l'utilisent.
+            #100-#149 repartent à zéro à chaque programme, #150-#159 restent gardées, #300-#399 contiennent du texte.
+            <span className="src">[manuel p. 10-4 à 10-8]</span>
+          </li>
+          <li>
+            <b>Calculs</b> entre crochets : + − * / ^ MOD, ABS, SQRT, SIN, COS, TAN (degrés), comparaisons EQ NE LT LE GT GE.
+            <b>Variables système</b> : #5041 / #5042 = position X / Z, #4120 = outil, #10001 = correcteur X de la ligne 1…
+            <span className="src">[manuel p. 10-4 à 10-8 ; axe 1 = X, axe 2 = Z : choix du simulateur]</span>
+          </li>
+          <li>
+            <b>Sauts</b> : <code>IF [#101 GT #100] GOTO 10</code> repart au bloc N10 ; <code>IF … THEN … ELSE …</code> sur une seule ligne.
+            <span className="src">[manuel p. 10-9, 10-10]</span>
+          </li>
+          <li>
+            <b>Questions à l'opérateur</b> : <code>INPUT "Diametre ?" #101</code> ou <code>M224 #101 "…"</code> ouvrent une saisie ;
+            CYCLE START valide, ESC annule le job. <code>M200 "texte"</code> arrête avec un message, <code>M225 5 "texte"</code> l'affiche
+            5 s. INPUT ne se trace pas en F8 : <code>IF NOT #4201 THEN INPUT …</code>. <span className="src">[manuel p. 10-10, 12-14]</span>
+          </li>
+          <li>
+            <b>G65 P9100 A5 B3</b> appelle une macro avec des arguments, lus dans la macro par #A (ou #1), #B (#2)…
+            <span className="src">[manuel p. 11-11]</span>
+          </li>
+          <li>
+            <b>Power Feed</b> (Setup ► F4 Feed) : F1 Abs va à une cote, F2 Inc avance d'une distance, à l'avance tapée. F3 Free XZ coupe
+            les moteurs : on tourne alors les manivelles du chariot ; F4 Power XZ les remet. M93/X fait de même dans un programme.
+            <span className="src">[manuel p. 6-5, 12-6 ; manivelles = choix du simulateur, à vérifier sur la machine]</span>
+          </li>
+          <li>
+            <b>RTG</b> : F4 Run ► F10 RTG On, puis CYCLE START : le graphique suit l'outil pendant le job. F7 Clear, F8 G-Code,
+            F9 Trail. <span className="src">[manuel p. 6-1, 6-2, 6-5]</span>
+          </li>
+          <li>
+            <b>Journal</b> : F7 Utility ► F9 Logs. F1 Errors liste tous les messages avec l'heure, F2 Stats les compte, F3 Export
+            les enregistre en fichier texte. <span className="src">[manuel p. 7-3]</span>
           </li>
         </ol>
 

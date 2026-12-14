@@ -215,7 +215,7 @@ export function graphRun(m: Machine) {
   const g = m.state.graph;
   if (!g) return null;
   const start = { pos: { x: m.settings.xMaxDia, z: m.settings.zMax }, modal: { ...defaultModal(m.settings.units), wcs: m.state.activeWcs }, tool: m.state.toolNum, offset: m.state.offsetNum, shift: { ...m.state.shift } };
-  return dryRun(g.lines, m.gcodeContext(), start, { skips: m.state.job.skips, range: m.state.spindle.range, rapidRate: m.settings.rapidRate });
+  return dryRun(g.lines, { ...m.gcodeContext(), jobState: 1 }, start, { skips: m.state.job.skips, range: m.state.spindle.range, rapidRate: m.settings.rapidRate });
 }
 
 export function graphZoom(m: Machine, factor: number | 'all') {

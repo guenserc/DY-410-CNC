@@ -11,6 +11,7 @@ import * as S from '../machine/screens';
 import * as J from '../machine/jobScreens';
 import { MdiView, PartZeroView, ToolLibraryView } from './SetupScreens';
 import { EditorView, GraphView, JobLinesView, LoadJobView, RunView } from './JobScreens';
+import { exportLog, LogsView, OperatorDialogView, PowerFeedView, RtgView, UtilityView } from './Phase5Screens';
 
 interface FKey {
   label: string;
@@ -32,11 +33,46 @@ export function functionKeys(m: Machine): (FKey | null)[] {
       // « F1-Setup ► F2-Tool Offset » (manuel p. 4-1 et 4-6 ; la p. 3-1 l'appelle « F2 – Tool »).
       { label: 'Tool Offset', action: () => S.openToolLibrary(m, 'geometry', 'setup') },
       { label: 'Config', action: () => m.msg('F3 Config : les réglages du simulateur sont dans le bouton « Réglages » en haut. [manuel chap. 14]', 'help') },
-      { label: 'Feed', action: later(m, 'F4 Feed (Power Feed)', 'une phase après le MVP ; en attendant, F3 MDI fait les mêmes mouvements', 'chap. 6, « Power Feed »') },
+      { label: 'Feed', action: () => m.setScreen('powerFeed') },
       null, null, null, null, null, null,
     ];
   }
   if (s.screen === 'tools' && s.lib) return toolKeys(m);
+  if (s.screen === 'powerFeed') {
+    // Power Feed, manuel p. 6-5.
+    return [
+      { label: 'Abs', action: () => m.powerFeed(false) },
+      { label: 'Inc', action: () => m.powerFeed(true) },
+      { label: 'Free XZ', action: () => m.setMotorsFree(true) },
+      { label: 'Power XZ', action: () => m.setMotorsFree(false) },
+      null, null, null, null, null, null,
+    ];
+  }
+  if (s.screen === 'utility') {
+    // Menu Utility, manuel p. 3-3 et chap. 7. Seul F9 Logs est simulé.
+    const notSim = (name: string, page: string) => () => m.msg(`${name} : agit sur l'ordinateur de la machine, non simulé. [manuel ${page}]`, 'help');
+    return [
+      null,
+      { label: 'Restore Report', action: notSim('F2 Restore Report', 'p. 7-1') },
+      { label: 'Backup Files', action: notSim('F3 Backup Files', 'p. 7-1') },
+      { label: 'Restore Files', action: notSim('F4 Restore Files', 'p. 7-1') },
+      { label: 'File Ops', action: () => m.msg('F5 File Ops : dans le simulateur, F2 Load Job sert à importer, exporter et supprimer les programmes. [manuel p. 7-2]', 'help') },
+      { label: 'User Maint', action: notSim('F6 User Maint', 'p. 7-3') },
+      { label: 'Create Report', action: notSim('F7 Create Report', 'p. 7-3') },
+      { label: 'Options', action: notSim('F8 Options', 'p. 7-3') },
+      { label: 'Logs', action: () => m.update({ screen: 'logs', logView: 'errors' }) },
+      null,
+    ];
+  }
+  if (s.screen === 'logs') {
+    // Logs, manuel p. 7-3.
+    return [
+      { label: 'Errors', action: () => m.update({ logView: 'errors' }) },
+      { label: 'Stats', action: () => m.update({ logView: 'stats' }) },
+      { label: 'Export', action: () => exportLog(m) },
+      null, null, null, null, null, null, null,
+    ];
+  }
   if (s.screen === 'partZero') {
     // Menu Part Zero, manuel p. 5-2.
     if (s.pz.table) {
@@ -74,12 +110,24 @@ export function functionKeys(m: Machine): (FKey | null)[] {
   // Écran principal pendant un job : touches de l'écran d'exécution (manuel chap. 6, p. 6-1).
   if (m.jobRunning) {
     const j = s.job;
+    // Run-Time Graphics affiché (manuel p. 6-2).
+    if (j.rtg && j.rtgShown) {
+      return [
+        null, null, null, null, null, null,
+        { label: 'Clear', action: () => m.rtg('clear') },
+        { label: 'G-Code', action: () => m.rtg('show') },
+        { label: j.rtgTrail ? 'Trail Off' : 'Trail On', action: () => m.rtg('trail') },
+        null,
+      ];
+    }
     return [
       null, null, null,
       { label: j.skips ? 'Skips Off' : 'Skips On', action: () => J.runToggle(m, 'skips') },
       s.singleBlock ? { label: 'Auto', action: () => m.toggleSingleBlock() } : null,
       j.optionalStops ? { label: 'Stops off', action: () => J.runToggle(m, 'optionalStops') } : null,
-      null, null,
+      null,
+      // F8 Graph : seulement si Run-Time Graphics est allumé (manuel p. 6-1).
+      j.rtg ? { label: 'Graph', action: () => m.rtg('show') } : null,
       { label: j.rapidOverride ? 'Rapid Off' : 'Rapid On', action: () => J.runToggle(m, 'rapidOverride') },
       null,
     ];
@@ -92,7 +140,7 @@ export function functionKeys(m: Machine): (FKey | null)[] {
     { label: 'Run', action: () => J.openRun(m) },
     { label: 'CAM', action: later(m, 'F5 CAM (Intercon)', 'phase 5', 'p. 3-3 et chap. 8') },
     { label: 'Edit', action: () => J.openEditor(m, undefined, undefined, 'main') },
-    { label: 'Utility', action: later(m, 'F7 Utility', 'une phase après le MVP', 'chap. 7') },
+    { label: 'Utility', action: () => m.setScreen('utility') },
     { label: 'Graph', action: () => J.openGraph(m) },
     { label: 'Tool Wear', action: () => S.openToolLibrary(m, 'wear', 'main') },
     { label: 'Shutdown', action: () => m.setScreen('shutdown') },
@@ -159,7 +207,8 @@ function jobKeys(m: Machine): (FKey | null)[] | null {
         null,
         { label: 'Graph', action: () => J.openGraph(m) },
         { label: j.rapidOverride ? 'Rapid Off' : 'Rapid On', action: () => J.runToggle(m, 'rapidOverride') },
-        null,
+        // F10 RTG On/Off (manuel p. 6-5) : l'étiquette donne l'état obtenu en appuyant.
+        { label: j.rtg ? 'RTG Off' : 'RTG On', action: () => m.rtg('toggle') },
       ];
     default:
       return null;
@@ -243,7 +292,7 @@ export function Screen({ m }: { m: Machine }) {
 
   return (
     <div
-      className={`screen${['tools', 'partZero', 'mdi', 'load', 'edit', 'graph', 'run'].includes(s.screen) ? ' compact' : ''}${s.screen === 'edit' || s.screen === 'graph' ? ' wide' : ''}`}
+      className={`screen${['tools', 'partZero', 'mdi', 'load', 'edit', 'graph', 'run', 'powerFeed', 'logs'].includes(s.screen) || s.dialog || (s.job.status === 'running' && s.job.rtg && s.job.rtgShown) ? ' compact' : ''}${s.screen === 'edit' || s.screen === 'graph' ? ' wide' : ''}`}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="scr-top">
@@ -305,43 +354,7 @@ export function Screen({ m }: { m: Machine }) {
       </div>
 
       <div className="user-window">
-        {s.popup && (
-          <div className="popup" onClick={() => m.clearPopup()}>
-            {s.popup}
-            <div className="dim">(ESC ou toucher pour fermer)</div>
-          </div>
-        )}
-        {!s.popup && s.screen === 'home' && (
-          <div className="home-box">
-            <div className="hb-title">Machine Home</div>
-            <div>Press CYCLE START to home machine.</div>
-            <div className="dim">
-              i X puis Z partent vers leur limite + (fichier cnct.hom). ESC pour passer. [manuel p. 1-4]
-            </div>
-          </div>
-        )}
-        {!s.popup && s.screen === 'setup' && <div className="menu-title">Setup</div>}
-        {!s.popup && s.screen === 'shutdown' && (
-          <div className="menu-title">
-            Shutdown
-            <div className="dim">F1 Park : retour en position de parcage. F2 Power off : éteint la commande. [manuel p. 3-4]</div>
-          </div>
-        )}
-        {!s.popup && s.screen === 'tools' && <ToolLibraryView m={m} />}
-        {!s.popup && s.screen === 'partZero' && <PartZeroView m={m} />}
-        {!s.popup && s.screen === 'mdi' && <MdiView m={m} />}
-        {!s.popup && s.screen === 'load' && <LoadJobView m={m} />}
-        {!s.popup && s.screen === 'edit' && <EditorView m={m} />}
-        {!s.popup && s.screen === 'graph' && <GraphView m={m} />}
-        {!s.popup && s.screen === 'run' && <RunView m={m} />}
-        {!s.popup && (s.screen === 'main' || s.screen === 'run') && !s.jog.keyboardPanel && <JobLinesView m={m} />}
-        {!s.popup && (s.screen === 'main' || s.screen === 'mdi') && s.jog.keyboardPanel && (
-          <div className="kb-panel">
-            <div className="hb-title">Keyboard jog panel (Alt+J)</div>
-            <div>↑ X+ &nbsp; ↓ X− &nbsp; ← Z− &nbsp; → Z+ &nbsp; Ins/Suppr : incrément</div>
-            <div className="dim">[manuel p. 2-5 à 2-7]</div>
-          </div>
-        )}
+        {s.dialog ? <OperatorDialogView m={m} /> : <UserWindow m={m} />}
       </div>
 
       <div className="fbar">
@@ -363,5 +376,56 @@ export function Screen({ m }: { m: Machine }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Contenu de la fenêtre utilisateur selon l'écran (manuel p. 1-2, « User window »). */
+function UserWindow({ m }: { m: Machine }) {
+  const s = useMachine(m);
+  // Run-Time Graphics : le graphique remplace les lignes pendant le job (manuel p. 6-2).
+  const rtg = s.screen === 'main' && s.job.status === 'running' && s.job.rtg && s.job.rtgShown;
+  return (
+    <>
+      {s.popup && (
+        <div className="popup" onClick={() => m.clearPopup()}>
+          {s.popup}
+          <div className="dim">(ESC ou toucher pour fermer)</div>
+        </div>
+      )}
+      {!s.popup && s.screen === 'home' && (
+        <div className="home-box">
+          <div className="hb-title">Machine Home</div>
+          <div>Press CYCLE START to home machine.</div>
+          <div className="dim">
+            i X puis Z partent vers leur limite + (fichier cnct.hom). ESC pour passer. [manuel p. 1-4]
+          </div>
+        </div>
+      )}
+      {!s.popup && s.screen === 'setup' && <div className="menu-title">Setup</div>}
+      {!s.popup && s.screen === 'shutdown' && (
+        <div className="menu-title">
+          Shutdown
+          <div className="dim">F1 Park : retour en position de parcage. F2 Power off : éteint la commande. [manuel p. 3-4]</div>
+        </div>
+      )}
+      {!s.popup && s.screen === 'tools' && <ToolLibraryView m={m} />}
+      {!s.popup && s.screen === 'partZero' && <PartZeroView m={m} />}
+      {!s.popup && s.screen === 'mdi' && <MdiView m={m} />}
+      {!s.popup && s.screen === 'load' && <LoadJobView m={m} />}
+      {!s.popup && s.screen === 'edit' && <EditorView m={m} />}
+      {!s.popup && s.screen === 'graph' && <GraphView m={m} />}
+      {!s.popup && s.screen === 'run' && <RunView m={m} />}
+      {!s.popup && (s.screen === 'main' || s.screen === 'run') && !s.jog.keyboardPanel && (rtg ? <RtgView m={m} /> : <JobLinesView m={m} />)}
+      {!s.popup && s.screen === 'powerFeed' && <PowerFeedView m={m} />}
+      {!s.popup && s.screen === 'utility' && <UtilityView />}
+      {!s.popup && s.screen === 'logs' && <LogsView m={m} />}
+      {!s.popup && (s.screen === 'main' || s.screen === 'mdi') && s.jog.keyboardPanel && (
+        <div className="kb-panel">
+          <div className="hb-title">Keyboard jog panel (Alt+J)</div>
+          <div>↑ X+ &nbsp; ↓ X− &nbsp; ← Z− &nbsp; → Z+ &nbsp; Ins/Suppr : incrément</div>
+          <div className="dim">[manuel p. 2-5 à 2-7]</div>
+        </div>
+      )}
+    </>
   );
 }

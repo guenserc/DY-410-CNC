@@ -22,6 +22,8 @@
  * M5/M9/M0/M1/M2/M30 → temporisation G4 (le manuel p. 11-4 dit que G4 vient après mouvements et M).
  */
 import { GcodeError, parseLine, Word } from './parser';
+import { evaluate, readMacroLine, type OperatorPrompt, type VarEnv, type VarValue } from './macro';
+import { blockNumber } from './flow';
 import type { Pos } from '../machine/machine';
 import type { CycleParams, Range, Settings, Units } from '../machine/settings';
 import * as C from './cycles';
@@ -84,7 +86,17 @@ export type Action =
   /** M108 (true) / M109 (false) : correction d'avance (feed) et de broche (spindle) (p. 12-9). */
   | { type: 'overrides'; feed?: boolean; spindle?: boolean }
   /** M1000-M1015 : couleur des avances dans F8 Graph (p. 12-16), 0 à 15. */
-  | { type: 'graphColor'; color: number };
+  | { type: 'graphColor'; color: number }
+  /** Variable gardée hors du job (#150-#159, #300-#399, #29000-#31999, p. 10-5 et 10-8) : la machine la retient. */
+  | { type: 'setVar'; n: number; value: VarValue }
+  /** Écriture d'un repère par #2501-#2506 / #2601-#2606 (p. 10-5) : origine en coordonnées du chariot. */
+  | { type: 'wcsSet'; index: number; pos: Pos }
+  /** INPUT, M200, M201, M224, M225 : message ou saisie, le job attend l'opérateur (p. 10-10, 12-14). */
+  | { type: 'prompt'; prompt: OperatorPrompt }
+  /** M26/axe : l'origine machine de l'axe devient la position actuelle (p. 12-4). */
+  | { type: 'setHome'; axes: ('x' | 'z')[] }
+  /** M93 : coupe (on = false) ou rend (on = true) la puissance des moteurs des axes donnés (p. 12-6). */
+  | { type: 'motor'; axes: ('x' | 'z')[]; on: boolean };
 
 /** Ce que l'interpréteur lit de la machine (sans la modifier). */
 export interface Context {
@@ -103,6 +115,14 @@ export interface Context {
   envelope?: { plus: Pos; minus: Pos };
   /** Programme en cours, pour les cycles G70-G73 qui citent des blocs N (absent en MDI). */
   program?: ProgramView;
+  /** #4201 : 0 = exécution normale, 1 = tracé F8 Graph (p. 10-5). */
+  jobState?: 0 | 1;
+  /** #4202 : 0 = pas de recherche, 4 = reprise (Resume), 1 à 3 = recherche (Search) (p. 10-6). */
+  searchMode?: number;
+  /** Potentiomètres d'avance et de broche, en % (#25015, #25016, p. 10-7). */
+  overrides?: { feed: number; spindle: number };
+  /** Axes dont le moteur est sans puissance (Free XZ ou M93, p. 6-5 et 12-6). */
+  freeAxes?: { x: boolean; z: boolean };
 }
 
 /**
@@ -166,6 +186,15 @@ export interface ProgState {
   envelope?: boolean;
   /** M29 P1 : taraudage à gauche pour G84 (p. 12-4). */
   tapLeft?: boolean;
+  /**
+   * Variables du job (p. 10-5) : nombres #100-#159 et #29000-#31999, textes #300-#399. #1-#33 sont dans le
+   * lecteur de programme (ProgramView.locals), ou ici dans `local` en MDI.
+   */
+  vars?: { num: Record<number, number>; str: Record<number, string>; local?: Record<number, number> };
+  /** Dernière vitesse S programmée (#4118, #4119, p. 10-6). */
+  lastS?: number;
+  /** Axes libérés par M93 dans ce programme (p. 12-6) : un mouvement sur eux est refusé. */
+  free?: { x: boolean; z: boolean };
 }
 
 /** Nombre de lignes lues à l'avance pour la compensation (« Cutter Comp Look-ahead », p. 8-5 ; 10 = choix du simulateur). */
@@ -195,18 +224,16 @@ const G_CYCLES = new Set([70, 71, 72, 73, 74, 75, 76, 83, 84, 85]);
 const G_NOT_IN_PROFILE = new Set([28, 50, 53, 32, 70, 71, 72, 73, 74, 75, 76, 83, 84, 85, 90, 92, 94]);
 
 const G_DONE = new Set([
-  0, 1, 2, 3, 4, 10, 20, 21, 22, 23, 28, 29, 30, 32, 40, 41, 42, 50, 52, 53, 54, 55, 56, 57, 58, 59, 70, 71, 72, 73, 74, 75, 76, 80, 83,
+  0, 1, 2, 3, 4, 10, 20, 21, 22, 23, 28, 29, 30, 32, 40, 41, 42, 50, 52, 53, 54, 55, 56, 57, 58, 59, 65, 70, 71, 72, 73, 74, 75, 76, 80, 83,
   84, 85, 90, 92, 94, 96, 97, 98, 99,
 ]);
 /** Codes G prévus plus tard, avec la phase où ils arrivent. */
-const G_LATER: Record<number, string> = {
-  65: 'la 2e partie de la phase 5 (variables et macros)',
-};
-const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 29, 30, 41, 42, 43, 98, 99, 102, 108, 109]);
+const G_LATER: Record<number, string> = {};
+const M_DONE = new Set([0, 1, 2, 3, 4, 5, 7, 8, 9, 26, 29, 30, 41, 42, 43, 91, 92, 93, 98, 99, 102, 108, 109, 200, 201, 224, 225]);
 /** M41, M42, M43 : choix de la gamme de broche (manuel p. 12-5). */
 const M_RANGE: Record<number, Range> = { 41: 'L', 42: 'M', 43: 'H' };
 /** Codes M du manuel (p. 12-1) non simulés ou prévus plus tard. */
-const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 26, 32, 33, 34, 35, 46, 47, 50, 51, 91, 92, 93, 94, 95]);
+const M_KNOWN = new Set([10, 11, 13, 16, 18, 19, 22, 23, 32, 33, 34, 35, 46, 47, 50, 51, 94, 95]);
 /**
  * Lettres lues (manuel p. 10-1). E = pas de filetage ; O = numéro de programme ; Q, L, D, A = paramètres des cycles ;
  * J = limite − de G22 (p. 11-5, seul usage sur ce tour).
@@ -233,10 +260,13 @@ export class Interpreter {
   block(text: string): Action[] {
     this.warnings = [];
     this.flow = null;
-    const parsed = parseLine(text);
+    this.out = [];
+    // Variables, expressions, IF, GOTO, INPUT, G65 (macro.ts, manuel p. 10-4 à 10-10) : les mots sortent calculés.
+    const parsed = readMacroLine(text, this.varEnv());
     if (parsed.visibleComment !== undefined) return [{ type: 'comment', text: parsed.visibleComment }];
     const w = parsed.words;
-    if (w.length === 0) return [];
+    const extra = this.macroRequests(parsed.goto, parsed.call, parsed.prompt);
+    if (w.length === 0) return extra;
 
     for (const word of w) {
       if (!ALLOWED.has(word.letter)) {
@@ -328,6 +358,7 @@ export class Interpreter {
       modal.maxRpm = s.value;
       out.push({ type: 'modal', modal: { ...modal } });
     } else if (s) {
+      st.lastS = s.value;
       out.push({ type: 'speed', s: s.value, css: modal.css });
     }
 
@@ -432,8 +463,278 @@ export class Interpreter {
       out.push({ type: 'dwell', seconds: sec });
     }
 
+    // --- 8. M26, M91, M92, M93 : origine et puissance des axes (p. 12-4 à 12-6). ---
+    if (mAfter === 26 || mAfter === 91 || mAfter === 92 || mAfter === 93) out.push(...this.axisM(mAfter, w));
+
     st.modal = modal;
+    // Le lecteur de macro a pu demander un message (M200…), un saut GOTO ou un appel G65 : après le reste.
+    if (parsed.call && mAfter === 98) throw new GcodeError(null, 'G65 and M98 on same line', 'G65 et M98 ne vont pas sur la même ligne. [manuel p. 11-11, 12-7]');
+    out.push(...extra);
     return out;
+  }
+
+  // ---------- variables et macros (macro.ts ; manuel p. 10-4 à 10-10, 11-11, 12-14) ----------
+
+  /**
+   * Réponse de l'opérateur à INPUT ou M224 (p. 10-10, 12-14) : un texte pour #300-#399, sinon une expression
+   * calculée. Rend les actions à appliquer (variable gardée, repère, table d'outils).
+   */
+  answer(varNo: number, text: string): Action[] {
+    this.out = [];
+    if (varNo >= 300 && varNo <= 399) this.setVar(varNo, text.trim());
+    else this.setVar(varNo, evaluate(text, this.varEnv()));
+    const out = this.out;
+    this.out = [];
+    return out;
+  }
+
+  /** Variables de la ligne : #1-#33 (arguments), #100-…, et variables système en lecture (p. 10-5 à 10-8). */
+  private varEnv(): VarEnv {
+    return {
+      get: (n) => this.getVar(n),
+      set: (n, v) => this.setVar(n, v),
+      rounding: this.ctx.settings.cycles.compareRounding ?? 9,
+    };
+  }
+
+  private vars() {
+    return (this.st.vars ??= { num: {}, str: {} });
+  }
+
+  /** Variables #1 à #33 : celles du sous-programme en cours, ou celles du MDI. */
+  private locals(): Record<number, number> {
+    return this.ctx.program?.locals ?? (this.vars().local ??= {});
+  }
+
+  /** Facteur des valeurs du programme vers les mm (G20 = pouces). */
+  private get unitScale(): number {
+    return this.st.modal.units === 'in' ? MM_PER_IN : 1;
+  }
+
+  /** Ligne de la table d'outils visée par #10000-#19099 : k = 0 → correcteur actif (p. 10-6). */
+  private toolRowFor(n: number): { row: ToolRow; index: number; field: number } | null {
+    if (n < 10000 || n > 19099) return null;
+    const field = Math.floor(n / 1000); // 10 = X, 11 = Z, 12 = rayon, 13 = vecteur…
+    const k = n % 1000;
+    if (k > 99) return null;
+    const index = k === 0 ? this.st.offset : k;
+    const row = this.ctx.library.rows[index - 1];
+    if (!row) throw new GcodeError(null, 'Invalid variable', `#${n} : pas de correcteur ${index} dans la table${k === 0 ? ' (aucun correcteur actif)' : ''}. [manuel p. 10-6]`);
+    return { row, index, field };
+  }
+
+  /** Lecture d'une variable (tableau p. 10-5 à 10-8). Les longueurs sont dans l'unité du programme, X en diamètre. */
+  private getVar(n: number): VarValue {
+    const sc = this.unitScale;
+    const st = this.st;
+    const m = st.modal;
+    if (n >= 1 && n <= 33) return this.locals()[n] ?? 0;
+    if ((n >= 100 && n <= 159) || (n >= 29000 && n <= 31999)) return this.vars().num[n] ?? 0;
+    if (n >= 300 && n <= 399) return this.vars().str[n] ?? '';
+    // Repères : #2500/#2600 = repère actif, #2501-#2506 / #2601-#2606 = G54 à G59. Axe 1 = X, axe 2 = Z
+    // [choix du simulateur]. Valeur = origine en coordonnées machine, X en diamètre.
+    const wcsVar = this.wcsVar(n);
+    if (wcsVar) {
+      const o = this.ctx.wcs[wcsVar.index] ?? { x: 0, z: 0 };
+      return (o[wcsVar.axis] - this.ctx.home[wcsVar.axis]) / sc;
+    }
+    const tool = this.toolRowFor(n);
+    if (tool) {
+      const r = tool.row;
+      switch (tool.field) {
+        case 10: return r.xOffset / sc;
+        case 11: return r.zOffset / sc;
+        case 12: return r.noseRadius / sc;
+        case 13: return r.noseVector;
+        case 14: return r.coolant === 'Mist' ? 7 : r.coolant === 'Flood' ? 8 : 9;
+        case 15: return r.spinDir === 'CW' ? 3 : r.spinDir === 'CCW' ? 4 : 5;
+        case 16: return r.loc;
+        case 17: return r.xWear / sc;
+        case 18: return r.zWear / sc;
+        case 19: return 0; // usure du rayon de bec : pas dans la table du simulateur
+      }
+    }
+    const origin = this.origin();
+    switch (n) {
+      case 3901: case 3902: return 0; // compteur de pièces : non simulé
+      case 4001: return m.motion === 0 ? 0 : 1;
+      case 4002: return m.css ? 96 : 97;
+      case 4003: return 90; // le manuel prévoit 90/91 ; sur ce tour on reste en absolu, U/W sont les incréments (p. 10-5, voir le bilan)
+      case 4005: return m.perRev ? 99 : 98;
+      case 4006: return m.units === 'in' ? 20 : 21;
+      case 4014: return 54 + m.wcs;
+      case 4109: return m.f / sc;
+      case 4117: return m.maxRpm;
+      case 4118: return m.css ? st.lastS ?? 0 : 0;
+      case 4119: return st.lastS ?? 0;
+      case 4120: return st.tool;
+      case 4121: return st.offset;
+      case 4201: return this.ctx.jobState ?? 0;
+      case 4202: return this.ctx.searchMode ?? 0;
+      case 5021: return (st.pos.x - this.ctx.home.x) / sc;
+      case 5022: return (st.pos.z - this.ctx.home.z) / sc;
+      case 5041: return (st.pos.x - origin.x) / sc;
+      case 5042: return (st.pos.z - origin.z) / sc;
+      case 25015: return this.ctx.overrides?.feed ?? 100;
+      case 25016: return this.ctx.overrides?.spindle ?? 100;
+      case 25018: return 11;
+    }
+    // Paramètres machine #9000 + n : ceux que le simulateur connaît (cycles, 144) ; p. 10-6.
+    if (n >= 9000 && n <= 9399) {
+      const p = n - 9000;
+      if (p === 144) return this.ctx.settings.cycles.compareRounding ?? 9;
+      const def = G10_PARAMS[p];
+      if (def) {
+        const v = this.ctx.settings.cycles[def.key];
+        return typeof v === 'boolean' ? (v ? 1 : 0) : def.kind === 'length' ? v / sc : v;
+      }
+    }
+    throw new GcodeError(null, 'Invalid variable', `#${n} : variable non simulée. Utilisables : #1-#33, #100-#159, #300-#399, #29000-#31999, repères #2500-#2606, #4001-#4202, positions #5021/#5022 et #5041/#5042, table d'outils #10000-#18099, paramètres #9043… [manuel p. 10-5 à 10-8]`);
+  }
+
+  /** #2500-#2506 (axe 1 = X) et #2600-#2606 (axe 2 = Z) → repère et axe. */
+  private wcsVar(n: number): { index: number; axis: 'x' | 'z' } | null {
+    for (const [base, axis] of [[2500, 'x'], [2600, 'z']] as const) {
+      const k = n - base;
+      if (k === 0) return { index: this.st.modal.wcs, axis };
+      if (k >= 1 && k <= 6) return { index: k - 1, axis };
+    }
+    return null;
+  }
+
+  /** Écriture d'une variable (colonne R/W du tableau p. 10-5 à 10-7). */
+  private setVar(n: number, v: VarValue): void {
+    const isText = typeof v === 'string';
+    if (n >= 300 && n <= 399) {
+      const text = String(v);
+      this.vars().str[n] = text;
+      this.out.push({ type: 'setVar', n, value: text });
+      return;
+    }
+    if (isText) throw new GcodeError(null, 'Invalid assignment', `#${n} reçoit un nombre ; un texte va dans #300 à #399. [manuel p. 10-5]`);
+    const sc = this.unitScale;
+    if (n >= 1 && n <= 33) {
+      this.locals()[n] = v;
+      return;
+    }
+    if ((n >= 100 && n <= 159) || (n >= 29000 && n <= 31999)) {
+      this.vars().num[n] = v;
+      // #150-#159 (gardées dans un fichier) et #29000-#31999 (jusqu'à la sortie du logiciel) survivent au job (p. 10-5, 10-8).
+      if (n >= 150) this.out.push({ type: 'setVar', n, value: v });
+      return;
+    }
+    const wcsVar = this.wcsVar(n);
+    if (wcsVar) {
+      const wcs = this.ctx.wcs.map((p) => ({ ...p }));
+      wcs[wcsVar.index][wcsVar.axis] = this.ctx.home[wcsVar.axis] + v * sc;
+      this.ctx = { ...this.ctx, wcs };
+      this.out.push({ type: 'wcsSet', index: wcsVar.index, pos: { ...wcs[wcsVar.index] } });
+      return;
+    }
+    const tool = this.toolRowFor(n);
+    if (tool && tool.field !== 16 && tool.field !== 19) {
+      const patch: Partial<ToolRow> = {};
+      switch (tool.field) {
+        case 10: patch.xOffset = v * sc; break;
+        case 11: patch.zOffset = v * sc; break;
+        case 12:
+          if (v < 0) throw new GcodeError(504, 'Invalid parameter on line', 'Rayon de bec négatif. [manuel p. 10-6]');
+          patch.noseRadius = v * sc;
+          break;
+        case 13:
+          if (!Number.isInteger(v) || v < 0 || v > 9) throw new GcodeError(504, 'Invalid parameter on line', 'Nose vector : 0 à 9. [manuel p. 10-6]');
+          patch.noseVector = v;
+          break;
+        case 14: patch.coolant = v === 7 ? 'Mist' : v === 8 ? 'Flood' : 'Off'; break;
+        case 15: patch.spinDir = v === 3 ? 'CW' : v === 4 ? 'CCW' : 'Off'; break;
+        case 17: patch.xWear = v * sc; break;
+        case 18: patch.zWear = v * sc; break;
+      }
+      const rows = this.ctx.library.rows.map((r, i) => (i === tool.index - 1 ? { ...r, ...patch } : r));
+      this.ctx = { ...this.ctx, library: { ...this.ctx.library, rows } };
+      this.out.push({ type: 'offsetRow', row: tool.index, patch });
+      return;
+    }
+    throw new GcodeError(null, 'Read-only variable', `#${n} se lit mais ne s'écrit pas (ou n'est pas simulée). [manuel p. 10-5 à 10-8, colonne R/W]`);
+  }
+
+  /** Actions produites pendant la lecture de la ligne (affectations de variables gardées, repères, table). */
+  private out: Action[] = [];
+
+  /**
+   * Demandes du lecteur de macro : GOTO (p. 10-9), G65 (p. 11-11), INPUT / M200 / M201 / M224 / M225
+   * (p. 10-10, 12-14). Rend les actions à placer en fin de ligne.
+   */
+  private macroRequests(goto: number | undefined, call: { program: number | string; repeat: number; args: Record<number, number> } | undefined, prompt: OperatorPrompt | undefined): Action[] {
+    const out = this.out;
+    this.out = [];
+    const prog = this.ctx.program;
+    if (goto !== undefined) {
+      if (!prog) throw new GcodeError(null, 'GOTO in MDI', 'GOTO saute à un bloc N du programme : seulement dans un programme (F2 Load Job). [manuel p. 10-9]');
+      this.flow = { kind: 'goto', line: findBlock(prog, goto) };
+    }
+    if (call) {
+      if (!prog) {
+        this.warnings.push('G65 : appel de macro, seulement dans un programme (F2 Load Job). [manuel p. 11-11]');
+      } else {
+        this.flow = { kind: 'call', program: call.program, repeat: call.repeat, args: call.args };
+      }
+    }
+    if (prompt) {
+      const asks = prompt.kind === 'input' || prompt.kind === 'm224';
+      if (!prog) throw new GcodeError(null, 'Not allowed in MDI', `${prompt.kind === 'input' ? 'INPUT' : prompt.kind.toUpperCase()} : seulement dans un programme. [manuel p. 10-10, 12-14 ; choix du simulateur]`);
+      if (this.ctx.jobState === 1) {
+        if (asks) {
+          throw new GcodeError(null, 'INPUT will not graph', 'Une saisie (INPUT, M224) ne se trace pas. Donnez une valeur par défaut puis : IF NOT #4201 THEN INPUT "…" #101. [manuel p. 10-10]');
+        }
+      } else if ((this.ctx.searchMode ?? 0) > 0) {
+        // Recherche / reprise : pas de dialogue, la variable garde sa valeur (p. 10-10, « Use search mode cautiously »).
+        if (asks) this.warnings.push(`Recherche : la saisie « ${prompt.text} » est sautée, #${prompt.varNo} garde sa valeur. [manuel p. 10-10]`);
+      } else {
+        out.push({ type: 'prompt', prompt });
+      }
+    }
+    return out;
+  }
+
+  /** M26 / M91 / M92 / M93 suivis d'axes « /X », « /Z » (p. 12-4 à 12-6). */
+  private axisM(mm: number, w: Word[]): Action[] {
+    const word = w.find((x) => x.letter === 'M' && x.value === mm);
+    const args = word?.slash ?? [];
+    const axes: ('x' | 'z')[] = [];
+    for (const a of args) {
+      if (a === 'X') axes.push('x');
+      else if (a === 'Z') axes.push('z');
+      else throw new GcodeError(504, 'Invalid parameter on line', `M${mm}/${a} : sur ce tour, les axes sont X et Z (M${mm}/X, M${mm}/Z). [manuel p. 12-4 à 12-6]`);
+    }
+    if (mm === 93) {
+      // Sans axe : tous les axes ; P1 = rendre la puissance (p. 12-6).
+      const all: ('x' | 'z')[] = axes.length ? axes : ['x', 'z'];
+      const on = Math.round(one(w, 'P')?.value ?? 0) === 1;
+      const free = { ...(this.st.free ?? { x: false, z: false }) };
+      for (const a of all) free[a] = !on;
+      this.st.free = free;
+      return [{ type: 'motor', axes: all, on }];
+    }
+    if (axes.length !== 1 && mm !== 26) throw new GcodeError(504, 'Invalid parameter on line', `M${mm} attend un axe : M${mm}/X ou M${mm}/Z. [manuel p. 12-5]`);
+    if (!axes.length) throw new GcodeError(504, 'Invalid parameter on line', 'M26 attend un axe : M26/X ou M26/Z. [manuel p. 12-4]');
+    if (mm === 26) {
+      // La nouvelle origine machine est connue de l'interpréteur pour la suite du programme (G53, #5021…).
+      const home = { ...this.ctx.home };
+      for (const a of axes) home[a] = this.st.pos[a];
+      this.ctx = { ...this.ctx, home };
+      return [{ type: 'setHome', axes }];
+    }
+    // M91 / M92 : vers le contact d'origine − ou +, à la vitesse de jog lente (p. 12-5, 12-6). Sur le simulateur,
+    // les contacts sont aux bouts de course. [choix du simulateur]
+    const s = this.ctx.settings;
+    const a = axes[0];
+    const target = { ...this.st.pos };
+    if (a === 'x') target.x = mm === 92 ? s.xMaxDia : s.xMinDia;
+    else target.z = mm === 92 ? s.zMax : s.zMin;
+    this.checkTravel(target);
+    this.st.pos = target;
+    return [{ type: 'move', rapid: false, x: target.x, z: target.z, feed: { perRev: false, value: s.jogSlow } }];
   }
 
   // ---------- conversions de coordonnées ----------
@@ -465,6 +766,13 @@ export class Interpreter {
   private checkTravel(p: Pos) {
     const s = this.ctx.settings;
     const eps = 1e-6;
+    // Moteur sans puissance (M93, F3 Free XZ) : l'axe ne peut pas suivre (p. 12-6, « NOTE »). [refus = choix du simulateur]
+    const free = { x: !!(this.st.free?.x || this.ctx.freeAxes?.x), z: !!(this.st.free?.z || this.ctx.freeAxes?.z) };
+    for (const a of ['x', 'z'] as const) {
+      if (free[a] && Math.abs(p[a] - this.st.pos[a]) > eps) {
+        throw new GcodeError(null, `${a.toUpperCase()} axis motor released`, `Le moteur ${a.toUpperCase()} est sans puissance (M93 ou Power Feed ► F3 Free XZ) : il ne peut pas bouger. Rendez la puissance (M93/${a.toUpperCase()} P1 ou F4 Power XZ). [manuel p. 12-6, 6-5]`);
+      }
+    }
     if (p.x > s.xMaxDia + eps || p.x < s.xMinDia - eps) {
       throw new GcodeError(907, 'X axis travel exceeded on line', 'Le mouvement sortirait de la course X. Vérifiez le programme, l\'origine pièce ou le correcteur d\'outil. [manuel chap. 15, message 907]');
     }
@@ -1229,6 +1537,19 @@ function has(w: Word[], letter: string): boolean {
 function one(w: Word[], letter: string): Word | undefined {
   const all = w.filter((x) => x.letter === letter);
   return all[all.length - 1];
+}
+
+/**
+ * GOTO n : cherche le bloc Nn vers l'avant depuis la ligne en cours, puis depuis le début (p. 10-9, paramètre 145 = 0).
+ * Rend l'index de la ligne.
+ */
+function findBlock(prog: ProgramView, n: number): number {
+  const { lines, line } = prog;
+  for (let k = 1; k <= lines.length; k++) {
+    const i = (line + k) % lines.length;
+    if (blockNumber(lines[i]) === n) return i;
+  }
+  throw new GcodeError(null, `Block N${n} not found`, `GOTO ${n} : aucune ligne ne commence par N${n} dans ce programme (ou ce sous-programme). [manuel p. 10-9]`);
 }
 
 function checkG(g: number) {

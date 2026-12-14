@@ -75,7 +75,7 @@ export interface DryRunOptions {
   range: Range;
   rapidRate: number;
   /** Charge un sous-programme externe Oxxxx.cnc (M98, manuel p. 12-7). */
-  loadSub?: (n: number) => string[] | null;
+  loadSub?: (n: number | string) => string[] | null;
 }
 
 /**
@@ -195,6 +195,14 @@ export function dryRun(lines: string[], ctx: Context, start: ProgState, opts: Dr
           break;
         case 'graphColor':
           color = a.color;
+          break;
+        case 'prompt':
+          // Vérification ou estimation : une saisie (INPUT, M224) attend l'opérateur ; la suite dépend de sa
+          // réponse, on s'arrête là (choix du simulateur ; en F8 Graph, l'interpréteur refuse déjà, p. 10-10).
+          if (a.prompt.kind === 'input' || a.prompt.kind === 'm224') {
+            warnings.push({ line: i, text: `Saisie de l'opérateur (#${a.prompt.varNo}) : les lignes suivantes seront vérifiées pendant l'exécution. [manuel p. 10-10]` });
+            ended = true;
+          }
           break;
         case 'end':
           ended = true;

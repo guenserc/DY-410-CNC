@@ -180,6 +180,12 @@ actuel (`stock.ts`) suffit pour générer le volume (tour d'un profil autour de 
 11. **p. 11-7 et chap. 15, message 605** : la p. 11-7 dit qu'il faut compenser dès qu'on coupe un angle ou un rayon, mais
     le message 605 interdit les cycles (dont G70) pendant la compensation. Une finition compensée s'écrit donc en G1/G2/G3
     (exercice 6).
+12. **p. 10-5 et 10-8** : le tableau dit « axis 1 = 5041 », mais les exemples écrivent « #5041 ; Z axis » et
+    « #2501 = #5021 ; WCS#1 Z ». Sur un tour, l'axe 1 est en général X : le simulateur prend axe 1 = X, axe 2 = Z.
+13. **p. 10-2** : l'exemple « G98 P9100 L1 ; Call subprogram » devrait être M98 (G98 = avance par minute, p. 11-1).
+14. **p. 10-2 et 11-5** : « G10 P73 R.1 ; Set parameter #73 » (p. 10-2) contredit la p. 11-5, où un paramètre se
+    change par P1000 + n (P73 = correcteur d'outil 73). Le simulateur suit la p. 11-5.
+15. **p. 12-4** : M30 « Restart Program » a « la même fonction que M2 » ; le nom prête à confusion avec M102 (p. 12-8).
 
 ## 7. Proposition de périmètre
 
@@ -209,13 +215,16 @@ maintenance du chap. 7.
 - Points de retour : n° 1 = origine machine (comportement actuel), n° 2 à 4 = 0 au départ.
 - Variables #150-#159 gardées dans le navigateur, comme les programmes.
 
-## 8. Avancement de la phase 5a (partie 1, même PR)
+## 8. Avancement de la phase 5a
 
 Fait : G41/G42/G40 et bec rond dans l'usinage, G10, G22/G23, G28/G29/G30 (P1-P4), G52, M29, M102, M108/M109,
 M1000-M1015, écrans F9 ► F1 Return Points et F3 Work Envelope, exercice 6, 24 tests. Voir le README (tableau phase 5a).
 
-Reste pour la partie 2 : variables et expressions, IF/GOTO, INPUT, G65, M200/M201/M224/M225, M26/M91-M93,
-Power Feed (Free XZ, manivelles), RTG (F10), Utility F9 Logs.
+Partie 2 (PR suivante) : variables et expressions, IF/GOTO, INPUT, G65, M200/M201/M224/M225, M26/M91-M93,
+Power Feed (Free XZ, manivelles), RTG (F10), Utility F9 Logs, exercice 7. Voir le README (tableau phase 5a, partie 2).
+Non simulés (automate, fichiers, palpage) : M94/M95, M100/M101, M120-M123, M223, M290, M300, et la saisie
+« décalée » de INPUT (la commande lit le programme à l'avance, p. 10-10 : le simulateur demande la valeur au moment
+où la ligne s'exécute).
 
 ## 9. Questions ouvertes
 
@@ -236,3 +245,5 @@ Nouvelles, pour la phase 5 :
 
 Et pour la phase 4, à vérifier quand ce sera possible : reprise du programme après le bloc Q de G71-G73, R de G83 en
 cote absolue, incrément de G75 en rayon (voir [relecture-phase4.md](relecture-phase4.md) dans la PR 5).
+9. La machine a-t-elle des **manivelles** sur le chariot (pour usiner à la main après F3 Free XZ, p. 6-5) ?
+10. Valeur du **paramètre 144** (arrondi des comparaisons, p. 14-26) sur la machine ? Le simulateur prend 9, l'exemple du manuel.
